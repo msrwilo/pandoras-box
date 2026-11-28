@@ -413,7 +413,7 @@ function recentIds() {
 // Las correcciones de 2D/3D salen de datos/dimensiones.json si existe (aquí solo se lee).
 const DIM_FILE = path.join(DATA_DIR, 'dimensiones.json');
 const RECS_MAX = 20;
-let recsVer = 0, recsCache = null;
+let recsVer = 0, recsCache = null, recsLastErr = null, recsLastLog = null;
 function recs() {
   if (!lib || !lib.games || !lib.games.size) return [];
   const key = lib.loadedAt + ':' + recsVer;
@@ -422,7 +422,15 @@ function recs() {
   try {
     const motor = recomendar.crear({ juegos: lib.games, plataformas: lib.platforms, stats, favoritos: favorites, excepciones: readJSON(DIM_FILE, {}) });
     filas = motor.todas(RECS_MAX);
-  } catch (e) { log('Recomendados: ' + e.message); }
+  } catch (e) {
+    // Con un error no se guarda la lista vacía: se vuelve a intentar en la siguiente petición.
+    // Se anota el motivo (una vez por mensaje) para poder verlo en registro.txt.
+    if (recsLastErr !== e.message) { recsLastErr = e.message; log('Recomendados: error al calcular: ' + (e.stack || e.message).split('\n').slice(0, 3).join(' | ')); }
+    return [];
+  }
+  recsLastErr = null;
+  const logKey = lib.games.size + ':' + filas.length;
+  if (recsLastLog !== logKey) { recsLastLog = logKey; log(`Recomendados: ${filas.length} filas con ${filas.reduce((n, f) => n + f.juegos.length, 0)} juegos (biblioteca de ${lib.games.size})`); }
   recsCache = { key, filas };
   return filas;
 }

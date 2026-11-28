@@ -97,6 +97,16 @@ test('servidor: biblioteca, marcas y peticiones protegidas', async () => {
   const resumen = await (await fetch(base + '/api/recomendados?resumen=1')).json();
   assert.deepStrictEqual(resumen.filas, recs.filas.map(f => ({ id: f.id, titulo: f.titulo, count: f.juegos.length })));
   assert.deepStrictEqual(lib.recs, resumen.filas);
+  // Si el motor falla, no se guarda la lista vacía: al volver a pedir (tras cambiar un favorito) se reintenta y funciona.
+  const motorReal = require('../lib/recomendar.js').crear;
+  const post = (ruta, cuerpo) => fetch(base + ruta, { method: 'POST', body: JSON.stringify(cuerpo), headers: { 'X-Pandora': '1' } });
+  require('../lib/recomendar.js').crear = () => { throw new Error('falla de prueba'); };
+  await post('/api/favorite', { id: 'g01', value: true });
+  assert.deepStrictEqual((await (await fetch(base + '/api/recomendados?resumen=1')).json()).filas, []);
+  require('../lib/recomendar.js').crear = motorReal;
+  const trasFalla = await (await fetch(base + '/api/recomendados?resumen=1')).json();
+  assert.ok(trasFalla.filas.length >= 2, 'tras un error se reintenta y vuelven las filas');
+  await post('/api/favorite', { id: 'g01', value: false });
   const mk = await (await fetch(base + '/api/marcas')).json();
   assert.ok(mk.temas.anillo.logo && mk.temas.anillo.sounds.move);
   assert.strictEqual((await fetch(base + '/api/settings', { method: 'POST', body: '{}' })).status, 403);
