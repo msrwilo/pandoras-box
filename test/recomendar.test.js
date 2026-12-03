@@ -211,3 +211,39 @@ test('biblioteca grande: 20 000 juegos en menos de 3 s', () => {
   assert.ok(filas.length >= 6);
   assert.ok(ms < 3000, `tardó ${ms} ms`);
 });
+
+test('1.6.3: un mismo título no sale en dos filas con otro nombre', () => {
+  const juegos = [
+    J("Legend of Zelda, The: Link's Awakening DX", { id: 'z1', platform: 'Nintendo Game Boy Color', genres: ['Aventura'], community: 4.9, votes: 500 }),
+    J("The Legend of Zelda: Link's Awakening DX", { id: 'z2', platform: 'Nintendo Game Boy Color', genres: ['Aventura'], community: 4.8, votes: 400 }),
+    J('Otro', { id: 'o', platform: 'Nintendo Game Boy Color', genres: ['Aventura'], community: 4.0, votes: 100 }),
+  ];
+  const filas = R.crear({ juegos, plataformas: PLATS }).todas(10);
+  const tit = filas.flatMap(f => f.juegos.map(j => R.normTitulo(j.juego.title)));
+  assert.strictEqual(new Set(tit).size, tit.length);
+});
+
+test('1.6.3: Hades, Hades II y Cult of the Lamb son 2D', () => {
+  const d = (t, plat) => R.dimension({ id: 'x', title: t, platform: plat, genres: ['Acción', 'RPG'], year: 2020 }, PLATS.find(x => x.name === plat) || {});
+  for (const plat of ['Windows', 'Nintendo Switch', 'Sony Playstation 4']) {
+    assert.strictEqual(d('Hades', plat), '2d');
+    assert.strictEqual(d('Hades II', plat), '2d');
+    assert.strictEqual(d('Cult of the Lamb', plat), '2d');
+  }
+  assert.strictEqual(d("Hades' Star", 'Nintendo Switch'), '3d');
+});
+
+test('1.6.3: «Porque jugaste» no mete parecidos solo por género si son flojos; la misma serie no se castiga por dimensión', () => {
+  const g = ['Disparos', 'Plataformas'];
+  const visto = J('Metal Slug X', { id: 'v', year: 1999, platform: "Arcade 90's", genres: g, series: ['Metal Slug'], developer: 'SNK', community: 4.5, votes: 100 });
+  const viejo = J('Viejo famoso', { id: 'f', developer: 'Nintendo', year: 1987, platform: 'Nintendo Entertainment System', genres: g, community: 4.9, votes: 900 });
+  const malo = J('Mal calificado', { id: 'b', developer: 'Otro', year: 1999, platform: "Arcade 90's", genres: g, community: 3.5, votes: 30 });
+  const bueno = J('Bueno de la época', { id: 'g', developer: 'Otro', year: 1998, platform: "Arcade 90's", genres: g, community: 4.3, votes: 200 });
+  const serie3d = J('Metal Slug 3D', { id: 's', platform: 'Sony Playstation 2', genres: ['Disparos'], series: ['Metal Slug'], developer: 'SNK', community: 3.0, votes: 20 });
+  const m = R.crear({ juegos: [visto, viejo, malo, bueno, serie3d], plataformas: PLATS, stats: { v: { plays: 5, seconds: 3600, last: '2026-11-01' } } });
+  const f = m.porqueJugaste();
+  assert.ok(!ids(f).includes('f'), 'muy distinto en época y solo género');
+  assert.ok(!ids(f).includes('b'), 'solo género y mal calificado');
+  assert.ok(ids(f).includes('g'), 'solo género pero bueno y de la época');
+  assert.ok(ids(f).includes('s'), 'la misma serie entra aunque sea 3D y con poca calificación');
+});

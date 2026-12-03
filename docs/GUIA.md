@@ -85,7 +85,7 @@ La sección **Recomendados** del inicio (justo después de «Recientes») te pro
 
 Las filas, en este orden (solo aparecen las que tienen juegos):
 
-1. **Porque jugaste…** (tu último juego): lo más parecido a él.
+1. **Porque jugaste…** (tu último juego): lo más parecido a él. Si solo se parecen en el género, exige además buena calificación (4,0 o más) y una época cercana; por eso esta fila puede quedar corta en vez de llenarse de relleno. Un juego de la misma serie siempre cuenta.
 2. **Para ti**: según todo tu historial, pesando el tiempo jugado y lo reciente. Sin historial, solo por calificación.
 3. **Para jugar acompañado**: multijugador y cooperativo.
 4. **En 3D** y 5. **En 2D**.
@@ -95,7 +95,7 @@ Las filas, en este orden (solo aparecen las que tienen juegos):
 
 Cómo se usa:
 
-- **Control y teclado:** izquierda/derecha cambian de juego; arriba/abajo, de fila; A abre la ficha; X juega; LS (tecla F) lo marca como favorito; B regresa. Un juego no se repite entre filas.
+- **Control y teclado:** izquierda/derecha cambian de juego; arriba/abajo, de fila; A abre la ficha; X juega; LS (tecla F) lo marca como favorito; B regresa. Un juego no se repite entre filas, ni siquiera con otro nombre (por ejemplo «Legend of Zelda, The: …» y «The Legend of Zelda: …»).
 - **Con el dedo:** cada fila va pegada al dedo y sigue con inercia; arrastrar arriba o abajo cambia de fila; tocar un juego lo elige y tocarlo otra vez abre su ficha; dejar el dedo quieto sobre uno lo marca o desmarca como favorito.
 - Se oculta o se muestra desde Ajustes › Inicio › Recomendados. Se recalcula solo al abrirla cuando cambian tus partidas, tus favoritos o la biblioteca. Si no hay nada que recomendar, no aparece.
 
@@ -107,7 +107,7 @@ Cómo se elige (por si quieres entender una recomendación):
 - **Calificación** = la de la comunidad de LaunchBox, ponderada por número de votos (un 5,0 con 2 votos pesa menos que un 4,5 con 500). Si tú calificaste el juego con estrellas, cuenta la mitad.
 - **Parecido** = género, serie, desarrolladora, plataforma y época. Máximo 2 juegos de la misma serie por fila.
 
-**Ojo con 2D y 3D:** LaunchBox no guarda ese dato. Pandora lo deduce de la plataforma y el género, con una lista de excepciones por título, así que **puede haber errores** (un juego 3D en la fila 2D o al revés). Cuenta como 2D lo que se juega en un plano con gráficos dibujados: de lado, desde arriba o isométrico (Stardew Valley, Diablo II); los de lado con gráficos 3D, como Guacamelee, también. Desde la 1.6.2 la lista está revisada contra una biblioteca real de 5,800 juegos (sobre todo los indies de Windows). En «Porque jugaste», un juego de la otra dimensión pesa menos. Si ves uno, apunta el título: se corrige en la lista del programa. También se puede forzar a mano en `datos/dimensiones.json`, con el id del juego o el título en minúsculas, sin acentos ni paréntesis: `{ "t:doom": "3d", "<id del juego>": "2d" }`. Ese archivo no existe hasta que lo crees; Pandora solo lo lee.
+**Ojo con 2D y 3D:** LaunchBox no guarda ese dato. Pandora lo deduce de la plataforma y el género, con una lista de excepciones por título, así que **puede haber errores** (un juego 3D en la fila 2D o al revés). Cuenta como 2D lo que se juega en un plano con gráficos dibujados: de lado, desde arriba o isométrico (Stardew Valley, Diablo II); los de lado con gráficos 3D, como Guacamelee, también. Desde la 1.6.3 Hades, Hades II y Cult of the Lamb cuentan como 2D. Desde la 1.6.2 la lista está revisada contra una biblioteca real de 5,800 juegos (sobre todo los indies de Windows). En «Porque jugaste», un juego de la otra dimensión pesa menos. Si ves uno, apunta el título: se corrige en la lista del programa. También se puede forzar a mano en `datos/dimensiones.json`, con el id del juego o el título en minúsculas, sin acentos ni paréntesis: `{ "t:doom": "3d", "<id del juego>": "2d" }`. Ese archivo no existe hasta que lo crees; Pandora solo lo lee.
 
 ## Series
 
