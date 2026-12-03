@@ -139,6 +139,43 @@ test('2D y 3D: plataforma, género y excepciones', () => {
   assert.strictEqual(R.dimension({ title: 'X', platform: 'Desconocida', genres: [] }, {}), null);
 });
 
+test('2D y 3D: errores encontrados con la biblioteca real (1.6.2)', () => {
+  const p = name => PLATS.find(x => x.name === name) || {};
+  const d = (title, platform, genres = [], year) => R.dimension({ id: 'x', title, platform, genres, year }, p(platform));
+  // Una excepción no se pasa a otro juego que empieza igual.
+  assert.strictEqual(d('Doom Troopers', 'Sega Genesis', ['Plataformas', 'Disparos']), '2d');
+  assert.strictEqual(d('Metal Slug 3D', 'Sony Playstation 2', ['Disparos']), '3d');
+  assert.strictEqual(d('Metal Slug X', "Arcade 90's", ['Disparos']), '2d');
+  assert.strictEqual(d('Rayman', 'Sony Playstation', ['Plataformas']), '2d');
+  assert.strictEqual(d('Rayman 2: The Great Escape', 'Sony Playstation', ['Plataformas']), '3d');
+  // «Puzle» con Acción o Aventura en consola 3D sigue siendo 3D; solo puzle sí es 2D.
+  assert.strictEqual(d('Banjo-Kazooie', 'Nintendo 64', ['Aventura', 'Plataformas', 'Puzle']), '3d');
+  assert.strictEqual(d('The Legacy of Kain: Blood Omen 2', 'Sony Playstation 2', ['Acción', 'Terror', 'Puzle']), '3d');
+  assert.strictEqual(d('World of Goo', 'Nintendo Wii', ['Puzle']), '2d');
+  // Juegos 3D convertidos a consolas 2D.
+  assert.strictEqual(d('Tomb Raider', 'Nintendo Game Boy Color', ['Acción']), '2d');
+  assert.strictEqual(d('Virtua Fighter 2', 'Sega Genesis', ['Pelea']), '2d');
+  assert.strictEqual(d('Tomb Raider', 'Windows', ['Acción'], 1996), '3d');
+  // Windows: indies 2D recientes.
+  assert.strictEqual(d('Stardew Valley', 'Windows', ['RPG'], 2016), '2d');
+  assert.strictEqual(d('Blasphemous 2', 'Windows', ['Acción', 'Plataformas'], 2023), '2d');
+  assert.strictEqual(d('Portal 2', 'Windows', ['Plataformas', 'Puzle'], 2011), '3d');
+  assert.strictEqual(d('Elden Ring', 'Windows', ['Acción', 'RPG'], 2022), '3d');
+  // «Legend of Zelda, The: …» es el mismo título que «The Legend of Zelda: …».
+  assert.strictEqual(R.normTitulo("Legend of Zelda, The: Link's Awakening DX"), R.normTitulo("The Legend of Zelda: Link's Awakening DX"));
+});
+
+test('porque jugaste: un 2D pesa menos tras un juego 3D', () => {
+  const visto = J('Shooter 3D', { id: 's', platform: 'Nintendo 64', genres: ['Disparos'], community: 4, votes: 100 });
+  // Los dos en la misma consola, mismo género y calificación: solo cambia 2D/3D (Star Fox es 3D por excepción).
+  // Sin el ajuste, «Otro 2D» iría primero por orden alfabético.
+  const otro3 = J('Star Fox', { id: 'a', platform: 'Super Nintendo Entertainment System', genres: ['Disparos'], community: 4, votes: 100 });
+  const otro2 = J('Otro 2D', { id: 'b', platform: 'Super Nintendo Entertainment System', genres: ['Disparos'], community: 4, votes: 100 });
+  const m = R.crear({ juegos: [visto, otro3, otro2], plataformas: PLATS, stats: { s: { plays: 5, seconds: 3600, last: '2026-11-01' } } });
+  const f = m.porqueJugaste();
+  assert.deepStrictEqual(f.juegos.map(x => x.id), ['a', 'b']);
+});
+
 test('filas: máximo 2 por serie, sin repetir juego entre filas y en orden', () => {
   const juegos = [J('Sonic', { id: 'hist', series: ['Sonic'], playTime: 7200, playCount: 4, modes: ['Multijugador'], maxPlayers: 2 })];
   for (let i = 0; i < 6; i++) juegos.push(J('Sonic ' + (i + 2), { series: ['Sonic'], modes: ['Multijugador'], maxPlayers: 2, community: 4.5 }));
