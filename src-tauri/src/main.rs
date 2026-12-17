@@ -2,6 +2,7 @@
 // Hace lo que hacía main.js en Electron.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actualizar;
 mod archivos;
 mod biblioteca;
 mod datos;
@@ -17,7 +18,8 @@ mod xml;
 
 use serde_json::{json, Value};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 const PUENTE: &str = include_str!("puente.js");
 // Sonido sin clic y sin frenar la interfaz en segundo plano. Las tres primeras son las que Tauri pone
@@ -82,17 +84,48 @@ async fn elegir_carpeta(app: AppHandle) -> Option<String> {
         .map(|p| p.to_string_lossy().into_owned())
 }
 
-#[tauri::command]
-fn version(app: AppHandle) -> Value {
-    json!({ "app": app.package_info().version.to_string(), "motor": "rust" })
+/// Lo que comparten los comandos del puente: el actualizador y el estado del servidor.
+struct Comun {
+    act: Arc<actualizar::Actualizador>,
+    estado: servidor::Comun,
 }
 
-/// El actualizador llega en la etapa 7.
 #[tauri::command]
-fn buscar_actualizacion() -> Value { json!({ "estado": "apagada" }) }
+fn version(c: State<'_, Comun>) -> Value { c.act.version() }
+
+/// ¿Está apagada la actualización automática en Ajustes?
+fn auto_actualizar(rutas: &datos::Rutas) -> bool {
+    datos::leer_json(&rutas.ajustes()).and_then(|v| v.get("autoUpdate").cloned()) != Some(Value::Bool(false))
+}
+
+/// Revisa GitHub. Cuando hay una versión lista o hace falta el zip (o si se pidió a mano), avisa a la interfaz.
+fn revisar(app: &AppHandle, act: &actualizar::Actualizador, rutas: &datos::Rutas, manual: bool) -> Value {
+    if !manual && !auto_actualizar(rutas) { return json!({ "estado": "apagada" }); }
+    let mut r = act.buscar();
+    let e = r.get("estado").and_then(Value::as_str).unwrap_or("");
+    if e == "lista" || e == "requiere-zip" || manual {
+        if let Value::Object(o) = &mut r { o.insert("manual".into(), json!(manual)); }
+        let _ = app.emit("actualizacion", r.clone());
+    }
+    r
+}
 
 #[tauri::command]
-fn reiniciar_para_actualizar() {}
+async fn buscar_actualizacion(app: AppHandle, c: State<'_, Comun>) -> Result<Value, ()> {
+    let (act, rutas) = (c.act.clone(), c.estado.rutas.clone());
+    Ok(tauri::async_runtime::spawn_blocking(move || revisar(&app, &act, &rutas, true)).await.unwrap_or(Value::Null))
+}
+
+/// Reinicia para instalar lo descargado (nunca durante un juego).
+#[tauri::command]
+fn reiniciar_para_actualizar(app: AppHandle, c: State<'_, Comun>) {
+    let jugando = !c.estado.lanzador.estado()["running"].is_null();
+    if !jugando && c.act.hay_pendiente() {
+        c.estado.log("Actualización: se reinicia Pandora para instalarla.");
+        actualizar::relanzar(&actualizar::ruta_del_programa());
+        app.exit(0);
+    }
+}
 
 fn main() {
     // Ayudante para poner una ventana al frente (ver ventanas::rescatar). No pasa por la instancia única ni abre ventana.
@@ -104,8 +137,20 @@ fn main() {
             std::process::exit(if ok { 0 } else { 1 });
         }
     }
+    let args: Vec<String> = std::env::args().collect();
+    // `--esperar <pid>`: la Pandora que se reinicia aún no termina; se le da tiempo (por la instancia única).
+    if let Some(pid) = args.iter().position(|a| a == "--esperar").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
+        actualizar::esperar_a(pid);
+    }
     let rutas = datos::Rutas::detectar();
     let _ = std::fs::create_dir_all(&rutas.datos);
+    // Lo que se descargó en la sesión anterior se instala aquí, antes de abrir nada. Si cambió el programa, este proceso
+    // abre el nuevo y lo vigila (y termina aquí).
+    let act = Arc::new(actualizar::Actualizador::nuevo(&rutas));
+    let instalados = match act.al_arrancar() {
+        actualizar::Arranque::Salir => return,
+        actualizar::Arranque::Seguir(n) => n,
+    };
 
     tauri::Builder::default()
         // Una sola Pandora: si se abre otra vez, la que ya estaba vuelve al frente.
@@ -114,6 +159,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![salir, elegir_carpeta, version, buscar_actualizacion, reiniciar_para_actualizar])
         .setup(move |app| {
             let estado = servidor::Estado::nuevo(rutas.clone());
+            app.manage(Comun { act: act.clone(), estado: estado.clone() });
             // Al abrir un juego, Pandora espera a que el juego esté al frente y entonces se hace a un lado;
             // al cerrarlo, regresa al frente.
             let h = app.handle().clone();
@@ -137,7 +183,18 @@ fn main() {
             let puerto = servidor::arrancar(estado)?;
             datos::registrar(&rutas, &format!("Pandora (Rust) lista en http://127.0.0.1:{puerto}"));
             // Solo para pruebas: PANDORA_SIN_VENTANA=1 deja el servidor funcionando sin abrir la ventana.
-            if std::env::var_os("PANDORA_SIN_VENTANA").is_some() { return Ok(()); }
+            // Busca cambios en GitHub al minuto de abrir y luego cada 30 minutos.
+            let (h, a, r) = (app.handle().clone(), act.clone(), rutas.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                loop {
+                    revisar(&h, &a, &r, false);
+                    std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+                }
+            });
+            if std::env::var_os("PANDORA_SIN_VENTANA").is_some() { act.confirmar(); return Ok(()); }
+            let (a, h) = (act.clone(), app.handle().clone());
+            let avisado = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let url = format!("http://127.0.0.1:{puerto}/").parse()?;
             let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Pandora’s Box")
@@ -147,7 +204,19 @@ fn main() {
                 .data_directory(rutas.datos.join("navegador"))
                 .additional_browser_args(&args_navegador())
                 .initialization_script(PUENTE)
-                .on_page_load(|w, p| { if p.event() == PageLoadEvent::Finished { let _ = w.show(); } })
+                .on_page_load(move |w, p| {
+                    if p.event() != PageLoadEvent::Finished { return; }
+                    let _ = w.show();
+                    // La interfaz ya se ve: si era un programa nuevo, sirve. Y se avisa lo que se instaló al arrancar.
+                    a.confirmar();
+                    if instalados > 0 && !avisado.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        let h = h.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(2500));
+                            let _ = h.emit("actualizacion", json!({ "estado": "instalada", "cambios": instalados }));
+                        });
+                    }
+                })
                 .build()?;
             // Avisa a la interfaz cuando deja de estar al frente, para que pause videos y sonido.
             // Como Electron: minimizar = false, restaurar = true, perder o ganar el foco = false o true.
