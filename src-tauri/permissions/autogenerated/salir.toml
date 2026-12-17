@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-salir"
+description = "Enables the salir command without any pre-configured scope."
+commands.allow = ["salir"]
+
+[[permission]]
+identifier = "deny-salir"
+description = "Denies the salir command without any pre-configured scope."
+commands.deny = ["salir"]

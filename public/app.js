@@ -4,7 +4,7 @@ import * as S from './sound.js';
 import { Manual, MODES as MANUAL_MODES } from './manual.js';
 // Las peticiones que cambian algo (abrir juegos, guardar ajustes…) llevan esta marca: una página web
 // cualquiera no puede ponerla, así que no puede pedirle nada a Pandora aunque encuentre el puerto.
-{ const f = window.fetch.bind(window); window.fetch = (u, o = {}) => (o.method || 'GET').toUpperCase() === 'POST' ? f(u, { ...o, headers: { ...(o.headers || {}), 'X-Pandora': '1' } }) : f(u, o); }
+{ const f = window.fetch.bind(window); window.fetch = (u, o = {}) => { if ((o.method || 'GET').toUpperCase() !== 'POST') return f(u, o); const h = new Headers(o.headers || {}); h.set('X-Pandora', '1'); return f(u, { ...o, headers: h }); }; }
 
 // ======================================================================
 // Ajustes
