@@ -276,11 +276,18 @@ impl Actualizador {
         let mut st = self.estado();
         // ¿El programa nuevo ya había arrancado una vez sin llegar a mostrar la interfaz? Entonces no sirve: se regresa.
         if let Some(p) = st.get("probando").cloned() {
+            // Si la primera Pandora a prueba sigue abierta, esta es solo una segunda apertura (doble clic): no cuenta
+            // como fallo. La instancia única la manda al frente y esta termina sola.
+            let ahora = chrono::Utc::now().timestamp();
+            let otra_viva = p.get("pid").and_then(Value::as_u64).map(|pid| pid as u32)
+                .filter(|&pid| pid != std::process::id() && ahora - p.get("desde").and_then(Value::as_i64).unwrap_or(0) < 600)
+                .is_some_and(crate::ventanas::vivo);
+            if otra_viva { return Arranque::Seguir(0); }
             if p.get("intentos").and_then(Value::as_u64).unwrap_or(0) >= 1 {
                 if self.revertir() { relanzar(&self.programa); return Arranque::Salir; }
                 st.remove("probando");
             } else {
-                st.insert("probando".into(), json!({ "sha": texto(&p, "sha"), "intentos": 1 }));
+                st.insert("probando".into(), json!({ "sha": texto(&p, "sha"), "intentos": 1, "pid": std::process::id(), "desde": ahora }));
             }
             self.guardar(st);
         } else {
@@ -593,6 +600,27 @@ mod pruebas {
         a.guardar(st);
         assert!(matches!(a.al_arrancar(), Arranque::Seguir(0)));
         a.confirmar();
+        assert!(!a.estado().contains_key("probando"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn abrir_otra_vez_durante_la_prueba_no_es_fallo() {
+        let tmp = std::env::temp_dir().join(format!("pandora-act4-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rutas = Rutas { app: tmp.clone(), datos: tmp.join("datos") };
+        let a = Actualizador::con(&rutas, tmp.join(PROGRAMA));
+        // La primera Pandora a prueba sigue abierta (aquí, un proceso cualquiera que sigue vivo).
+        let mut otra = std::process::Command::new("cmd").args(["/c", "ping -n 20 127.0.0.1 >nul"]).spawn().unwrap();
+        let ahora = chrono::Utc::now().timestamp();
+        let mut st = Map::new();
+        st.insert("probando".into(), json!({ "sha": "b", "intentos": 1, "pid": otra.id(), "desde": ahora }));
+        a.guardar(st);
+        assert!(matches!(a.al_arrancar(), Arranque::Seguir(0)));
+        assert_eq!(a.estado()["probando"]["intentos"], 1, "no se tocó la prueba");
+        // Ya cerrada, abrir otra vez sí cuenta como fallo (no hay respaldo aquí, así que solo se quita la prueba).
+        let _ = otra.kill(); let _ = otra.wait();
+        assert!(matches!(a.al_arrancar(), Arranque::Seguir(0)));
         assert!(!a.estado().contains_key("probando"));
         let _ = std::fs::remove_dir_all(&tmp);
     }

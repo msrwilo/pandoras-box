@@ -138,6 +138,9 @@ fn main() {
         }
     }
     let args: Vec<String> = std::env::args().collect();
+    // Durante la mudanza desde Electron, el Electron que vigila todavía lanza sus procesos auxiliares de Chromium con su
+    // propia ruta (`Pandora.exe --type=gpu-process`, `--type=renderer`…), que ahora es este programa. No son una Pandora.
+    if args.iter().skip(1).any(|a| a.starts_with("--type=")) { std::process::exit(1); }
     // `--esperar <pid>`: la Pandora que se reinicia aún no termina; se le da tiempo (por la instancia única).
     if let Some(pid) = args.iter().position(|a| a == "--esperar").and_then(|i| args.get(i + 1)).and_then(|p| p.parse::<u32>().ok()) {
         actualizar::esperar_a(pid);
