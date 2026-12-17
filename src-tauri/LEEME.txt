@@ -1,0 +1,79 @@
+PANDORA'S BOX {VERSION} (versión en Rust)
+==========================================
+
+Abrir: Pandora.exe, en la carpeta donde descomprimiste el zip (puedes anclarlo a
+Inicio o a la barra de tareas). Arranca solo, sin pulsar nada. Lee tu carpeta de
+LaunchBox sin modificar nada: LaunchBox sigue siendo donde administras juegos,
+imágenes, videos y emuladores.
+
+Es la misma Pandora's Box de siempre, rehecha en Rust (Tauri 2): misma pantalla,
+mismos temas, mismos datos. Es mucho más ligera (un solo Pandora.exe de ~8 MB en vez
+de ~130 MB) porque usa el navegador de Windows (WebView2), que ya trae Windows 11.
+En Windows 10, si no abre, instala «Microsoft Edge WebView2 Runtime».
+
+Tus favoritos, estadísticas y ajustes están en la carpeta «datos», junto a Pandora.exe.
+Si ya usabas la versión anterior (Electron), copia su carpeta «datos» aquí: es la misma.
+Si un juego no se abre al frente o no se cierra con la combinación, revisa
+datos\registro.txt: ahí queda anotado qué pasó al abrir y cerrar cada juego.
+
+Se actualiza sola desde GitHub (Ajustes › Biblioteca › Buscar actualización ahora):
+la pantalla, archivo por archivo; el programa (Pandora.exe), cuando se publica una
+versión nueva. Si después de actualizarse no arranca, regresa sola a la anterior.
+La guía completa está en docs\GUIA.md.
+
+CONTROL (Xbox)
+  A            Abrir / elegir
+  X            Jugar directamente
+  B            Volver (en una búsqueda: quitar la búsqueda)
+  Y            Buscar en la lista (teclado en pantalla)
+  RS (clic)    Cambiar acomodo de la lista
+  LS (clic)    Favorito
+  LB / RB      Saltar varios
+  LT / RT      Saltar a la letra anterior / siguiente
+  Vista        Audio de fondo: video, música del juego o ambiente
+  Menú         Ajustes
+  LS + RS + B  (sostener 1 segundo) Cerrar el juego. Se puede cambiar en
+               Ajustes › Control › Combinación para cerrar un juego.
+
+Al abrir un juego, Pandora espera a que aparezca su ventana, la pone al frente con
+prioridad alta y luego se minimiza. Al cerrarlo, Pandora vuelve sola.
+
+CON EL DEDO (pantalla táctil o Moonlight)
+  Tocar elige y tocar otra vez abre. Deslizar mueve el inicio, las filas y las
+  listas, con inercia. Dejar el dedo quieto sobre un juego = favorito. Abajo quedan
+  «Ajustes», «Audio» y «Buscar»; arriba a la izquierda, el botón para regresar.
+  Para salir: Ajustes › botón «Salir» arriba a la derecha (dos toques).
+
+RECOMENDADOS
+  Sección del inicio con filas de juegos instalados que no has jugado (o casi):
+  porque jugaste tu último juego, para ti, para jugar acompañado, en 3D, en 2D,
+  joyas que no has tocado, más de tus series favoritas y partidas cortas.
+  Usa la calificación de la comunidad de LaunchBox, tu historial y tus favoritos.
+  LaunchBox no dice si un juego es 2D o 3D: Pandora lo deduce y puede equivocarse.
+  Se puede forzar en datos\dimensiones.json (ver la GUIA). Se oculta en
+  Ajustes › Inicio › Recomendados.
+
+AJUSTES › INICIO
+  Elige qué se muestra en el inicio: Recientes, Recomendados, Todo, Consolas,
+  Portátiles, Arcade, Computadoras, Modo de juego, Géneros, Desarrolladoras y Series.
+
+TEMAS VISUALES (Ajustes › Apariencia › Tema)
+  Hay 30 temas inspirados en consolas y frontends (sin logos ni sonidos originales):
+  Apple TV, Arcade, Dreamcast, Game Boy, Game Boy Advance, GameCube, Genesis,
+  MS-DOS, MSX, NES, Nintendo 3DS, Nintendo 64, Nintendo DS, Playnite, PS1, PS2,
+  PS3, PS5, Saturn, Steam Big Picture, Super Nintendo, Switch, TurboGrafx-16,
+  Virtual Boy, Wii, Wii U, Windows XP, Xbox, Xbox 360 y Xbox Series X.
+  «Aleatorio» cambia de tema cada vez que abres Pandora's Box, entre los que actives.
+  Los efectos de sonido siguen al tema visual (o elige otros en Ajustes › Sonido).
+  La música de ambiente solo suena si eliges «Ambiente» como audio de fondo.
+  Al arrancar suena el «sonido del logo» cuando se abre la caja; se apaga en
+  Ajustes › Sonido › Sonido del logo al abrir.
+
+LOGOS DE DESARROLLADORES
+  Con internet, Pandora's Box busca en Wikidata y Wikipedia el logo de cada
+  desarrollador y lo guarda en datos\logos\desarrolladoras. Para buscar otra vez
+  los que faltan: Ajustes › Biblioteca › Buscar logos de desarrolladores.
+
+LICENCIAS
+  Pandora's Box: MIT (LICENSE). Componentes de la pantalla: THIRD_PARTY.md.
+  Librerías de Rust dentro de Pandora.exe: THIRD_PARTY-rust.md.

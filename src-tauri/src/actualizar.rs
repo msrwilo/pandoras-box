@@ -400,7 +400,8 @@ impl Actualizador {
     /// El programa viejo (ya renombrado a `.anterior`) abre el nuevo y lo vigila hasta que muestra la interfaz. Si el nuevo se
     /// cierra antes, regresa a la versión anterior y la abre.
     fn vigilar_programa_nuevo(&self) {
-        let hijo = match std::process::Command::new(&self.programa).arg("--esperar").arg(std::process::id().to_string()).spawn() {
+        // Sin `--esperar`: este proceso no tiene la instancia única (nunca abrió ventana), así que el nuevo no tiene que esperarlo.
+        let hijo = match std::process::Command::new(&self.programa).spawn() {
             Ok(h) => h,
             Err(e) => {
                 self.log(&format!("Actualización: el programa nuevo no abrió ({e}); se regresa a la versión anterior."));

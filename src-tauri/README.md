@@ -1,6 +1,6 @@
 # Pandora's Box en Rust (Tauri 2)
 
-Versión en Rust de Pandora. La interfaz es la misma (`../public`, los 31 temas); lo que cambia es el programa:
+Versión en Rust de Pandora. La interfaz es la misma (`../public`, los 30 temas); lo que cambia es el programa:
 Electron y Node se reemplazan por Tauri 2 y un servidor local en Rust con las mismas rutas que `server.js`.
 Está en construcción en la rama `rust`; la versión que se usa sigue siendo la de Electron (`main`).
 
@@ -24,6 +24,8 @@ Variables de entorno:
 | `LB_PATH` | Carpeta de LaunchBox, sin pasar por la bienvenida |
 | `PANDORA_DEPURAR=<puerto>` | Abre el puerto de diagnóstico de WebView2 (DevTools/CDP) para pruebas y capturas |
 | `PANDORA_SIN_VENTANA=1` | Solo el servidor, sin ventana (para el comparador y las pruebas) |
+| `PANDORA_RAMA=<rama>` | Rama de GitHub que sigue el actualizador (por defecto `main`; para probar con `rust`) |
+| `PANDORA_AHORA=<ms>` | Fija «hoy» para los recomendados (solo para `pruebas/recs.js`) |
 
 ## Mapa del código
 
@@ -39,6 +41,7 @@ Variables de entorno:
 | `src/orden.rs` | Orden de textos igual a `localeCompare(…, 'es')` (ICU4X) | |
 | `src/archivos.rs` | Archivos con `Range`, tipos y rutas seguras | `sendFile` |
 | `src/logos.rs` | Logos de desarrolladoras: los que ya hay, la búsqueda en segundo plano (Wikidata y Wikipedia, con `ureq`), `origen.json`, quitar (a `logos/papelera`) y buscar de nuevo | `lib/logos.js` |
+| `src/actualizar.rs` | Actualización desde GitHub: la pantalla archivo por archivo y el programa desde el release; instala al arrancar, vigila el programa nuevo y regresa al anterior si no arranca | `lib/actualizar.js` y parte de `main.js` |
 | `src/recomendar.rs` | Las ocho filas de recomendados (Porque jugaste, Para ti, Acompañado, 3D, 2D, Joyas, Series, Cortas) con la misma aritmética que JavaScript | `lib/recomendar.js` |
 | `src/lanzador.rs` | Arma la línea de comandos como LaunchBox, abre el juego, lo sigue, lo cierra, anota la partida; vigía del control y de la ventana; `/api/launch`, `/api/close`, `/api/status` | `lib/launch.js` |
 | `src/ventanas.rs` | Windows: XInput, árbol de procesos (Toolhelp32), ventanas del juego, prioridad, poner al frente | `lib/win.js` |
@@ -52,6 +55,31 @@ Variables de entorno:
 | `pruebas/ahora.js` | Precarga de Node para `recs.js`: le inyecta la fecha fija | |
 | `pruebas/logos.js` | Compara la búsqueda de logos de Node y Rust con unos nombres (usa internet) | |
 | `pruebas/ventana.ps1` | Minimiza (6) o restaura (9) la ventana de Pandora | |
+| `pruebas/temas.js` + `temas.py` | Captura el inicio de los 30 temas en Electron y en Rust con las mismas condiciones y los compara lado a lado | |
+| `empaquetar.js` + `LEEME.txt` | Arma el zip portátil y el `pandora.exe` suelto para el release | |
+
+## Actualización automática
+
+- **La pantalla** (`public/` y `docs/GUIA.md`) se actualiza como en Electron: Pandora pregunta a GitHub por el último commit de
+  `main`, compara cada archivo con su huella de git, baja solo lo que cambió a `datos/actualizacion/pendiente` y lo instala al
+  reiniciar (respaldo en `datos/actualizacion/respaldo`, lo quitado en `datos/actualizacion/papelera`). Al minuto de abrir y cada
+  30 minutos; se apaga con `autoUpdate: false` en `ajustes.json`. Nunca reinicia durante un juego.
+- **El programa** (`Pandora.exe`) cambia cuando la versión de `src-tauri/Cargo.toml` en GitHub es mayor que la suya: se baja el
+  `pandora.exe` del release `v<versión>` (se verifica con el sha256 que da GitHub y que sea un programa de Windows). Si el release aún
+  no existe, avisa «descarga el zip». Al instalar, el programa viejo queda como `Pandora.exe.anterior`, abre el nuevo y lo vigila: si
+  el nuevo se cierra sin llegar a mostrar la pantalla, regresa al anterior y ese commit queda marcado como fallido. Si el nuevo se
+  cuelga antes de mostrarla, la vuelta atrás ocurre al abrirlo la siguiente vez.
+- **Seguro:** solo se instala desde un commit que traiga `src-tauri/src/actualizar.rs`. Mientras `main` sea la versión de Electron,
+  las instalaciones de Rust no bajan nada de ahí.
+- **Electron** no instala `src-tauri/` (excluido en `lib/actualizar.js`). Esa exclusión solo protege a las instalaciones que ya la
+  tengan: tiene que llegar a `main` antes que el código de Rust.
+
+## Publicar una versión
+
+1. Si cambió el programa (cualquier cosa en `src-tauri/src`), sube la versión en `src-tauri/Cargo.toml`. Si solo cambió `public/`,
+   no hace falta: se actualiza sola.
+2. `cargo build --release` y `node src-tauri/empaquetar.js <carpeta>` (con todo en commit).
+3. Release `v<versión>` en GitHub con los dos archivos que deja el empaquetador: el zip y `pandora.exe` (con ese nombre).
 
 ## Probar contra Node (comparador)
 
@@ -105,7 +133,8 @@ Node se levanta dentro del script con el lanzador envuelto, así que tampoco abr
 - Los recomendados cambian con la fecha de hoy; para comparar con Node se fija con `PANDORA_AHORA=<milisegundos>` (solo pruebas).
 - La búsqueda de logos usa internet (Wikidata y Wikipedia). Aceptan el alias de una empresa (ITL → Infosys), igual que Node.
   En Node, `research` mientras corre otra búsqueda saca de la cola el nombre equivocado; en Rust no.
-- El actualizador es de la etapa 7.
+- Las capturas de los temas no salen idénticas píxel por píxel: los videos y los dibujos animados se detienen en momentos
+  un poco distintos. Ver la comparación en el estado.
 
 ## Estado
 
