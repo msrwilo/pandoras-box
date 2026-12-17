@@ -1,10 +1,11 @@
 // Servidor local (127.0.0.1, puerto libre). Mismas rutas y respuestas que server.js, para que la interfaz
 // (public/) no note el cambio. Etapa 4: biblioteca, juegos, medios, datos propios y archivos.
-// Etapa 5: el lanzador de juegos (lanzador.rs). Los recomendados y la búsqueda de logos llegan en la 6.
+// Etapa 5: el lanzador de juegos (lanzador.rs). Etapa 6: recomendados (recomendar.rs) y búsqueda de logos (logos.rs).
 use crate::biblioteca::{Biblioteca, CachePlat, Propios};
 use crate::datos::{self, Rutas};
 use crate::logos::Logos;
 use crate::lanzador::{self, Lanzador};
+use crate::recomendar::{self, Fila, JuegoR, Motor, PlatR};
 use crate::{archivos, medios};
 use axum::{
     extract::{Request, State},
@@ -33,6 +34,9 @@ pub struct Estado {
     pub lanzador: Lanzador,
     /// Sube cada vez que cambian favoritos o partidas (los recomendados se recalculan; etapa 6).
     pub recs_ver: AtomicU64,
+    /// Filas de recomendados ya calculadas, con la biblioteca y la versión para las que se calcularon.
+    recs: Mutex<Option<((u128, u64), Arc<Vec<Fila>>)>>,
+    recs_log: Mutex<Option<String>>,
     /// Avisos a la ventana: `game-start`, `game-window` (minimizarse) y `game-end` (volver al frente).
     pub avisos: OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
     /// Corre algo en el hilo de la ventana (Windows solo deja tomar el primer plano desde ahí).
@@ -59,14 +63,17 @@ impl Estado {
                 datos::registrar(&rutas, &format!("LaunchBox encontrado (falta confirmarlo): {}", hallados.join(", ")));
             }
         }
+        let para_log = rutas.clone();
         Arc::new(Estado {
             favoritos: Mutex::new(leer_mapa(&rutas.favoritos())),
             stats: Mutex::new(leer_mapa(&rutas.estadisticas())),
-            logos: Logos::nuevo(&rutas.datos),
+            logos: Logos::nuevo(&rutas.datos, move |m| datos::registrar(&para_log, m)),
             lib: RwLock::new(Arc::new(Biblioteca::vacia(&lb))),
             cache_plat: Mutex::new(None),
             lanzador: Lanzador::default(),
             recs_ver: AtomicU64::new(0),
+            recs: Mutex::new(None),
+            recs_log: Mutex::new(None),
             avisos: OnceLock::new(),
             en_ventana: OnceLock::new(),
             lb: RwLock::new(lb),
@@ -102,6 +109,43 @@ impl Estado {
         if let Ok(mut g) = self.lib.write() { *g = nueva; }
     }
 
+    /// `recs`: las filas de recomendados. Se calculan al pedirlas y se guardan hasta que cambie la biblioteca, una
+    /// partida o un favorito. Las correcciones de 2D/3D salen de datos/dimensiones.json si existe (aquí solo se lee).
+    pub fn recomendados(&self) -> Arc<Vec<Fila>> {
+        let lib = self.biblioteca();
+        if lib.juegos.is_empty() { return Arc::new(Vec::new()); }
+        let clave = (lib.cargada_en, self.recs_ver.load(Ordering::Relaxed));
+        if let Some((k, f)) = bloqueo(&self.recs).as_ref() { if *k == clave { return f.clone(); } }
+        let (fav, st) = self.propios();
+        let juegos: Vec<JuegoR> = lib.juegos.iter().map(|g| JuegoR {
+            id: g.id.clone(), title: g.titulo.clone(), platform: g.plataforma.clone(), year: g.anio, genres: g.generos.clone(),
+            developer: g.desarrolladora.clone(), series_list: g.series.clone(), modes: g.modos.clone(),
+            max_players: g.max_jugadores, simultaneous: g.simultaneo, alternating: g.alternado,
+            community: g.comunidad, votes: g.votos, stars: g.estrellas, play_count: g.veces, play_time: g.tiempo,
+            last_played: g.ultima.clone(), lb_favorite: g.favorito, instalado: !g.ruta_app.is_empty() || !g.apps.is_empty(),
+        }).collect();
+        let plats: Vec<PlatR> = lib.plataformas.iter().map(|p| PlatR { name: p.nombre.clone(), category: p.categoria.clone(), generation: p.generacion, year: p.anio }).collect();
+        let excepciones = match datos::leer_json(&self.rutas.datos.join("dimensiones.json")) { Some(Value::Object(m)) => m, _ => Map::new() };
+        // Solo para pruebas (pruebas/recs.js): PANDORA_AHORA=<milisegundos> fija «la hora de hoy» para comparar con Node.
+        let ahora = std::env::var("PANDORA_AHORA").ok().and_then(|v| v.parse::<f64>().ok());
+        let filas = Motor::crear(&juegos, &plats, &st, &fav, &excepciones, ahora).todas(recomendar::por_fila());
+        let total: usize = filas.iter().map(|f| f.juegos.len()).sum();
+        let marca = format!("{}:{}", lib.juegos.len(), filas.len());
+        let mut ultimo = bloqueo(&self.recs_log);
+        if ultimo.as_deref() != Some(marca.as_str()) {
+            *ultimo = Some(marca);
+            self.log(&format!("Recomendados: {} filas con {} juegos (biblioteca de {})", filas.len(), total, lib.juegos.len()));
+        }
+        let filas = Arc::new(filas);
+        *bloqueo(&self.recs) = Some((clave, filas.clone()));
+        filas
+    }
+
+    /// Lo que el inicio necesita: qué filas hay y cuántos juegos trae cada una (sin los juegos).
+    fn resumen_de_recomendados(&self) -> Value {
+        Value::Array(self.recomendados().iter().map(|f| json!({ "id": f.id, "titulo": f.titulo, "count": f.juegos.len() })).collect())
+    }
+
     /// Copias de los favoritos y las estadísticas, para trabajar sin tener el candado tomado.
     fn propios(&self) -> (Map<String, Value>, Map<String, Value>) { (bloqueo(&self.favoritos).clone(), bloqueo(&self.stats).clone()) }
 
@@ -124,6 +168,11 @@ impl Estado {
         let e = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(4));
+            e.buscar_logos(false);
+        });
+        let e = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(4));
             let t0 = Instant::now();
             for p in &lib.plataformas {
                 if !lib.indexada(&p.nombre) { lib.indice_medios(&p.nombre); }
@@ -131,6 +180,15 @@ impl Estado {
             }
             e.log(&format!("Medios indexados ({:.1} s, en segundo plano)", t0.elapsed().as_secs_f64()));
         });
+    }
+
+    /// `fetchDevLogos`: busca en segundo plano los logos de las desarrolladoras con 5 juegos o más (se apaga en Ajustes).
+    fn buscar_logos(&self, forzar: bool) {
+        if !forzar && leer_mapa(&self.rutas.ajustes()).get("devLogos") == Some(&Value::Bool(false)) { return; }
+        let lib = self.biblioteca();
+        let mut lista: Vec<&Arc<crate::biblioteca::Coleccion>> = lib.todas_desarrolladoras.iter().filter(|d| d.ids.len() >= 5).collect();
+        lista.sort_by(|a, b| b.ids.len().cmp(&a.ids.len()));
+        if !lista.is_empty() { self.logos.quiero(lista.into_iter().map(|d| d.etiqueta.clone()).collect()); }
     }
 
     /// `refreshPlatCache`: recalcula el resumen de imágenes de las plataformas y lo guarda si cambió.
@@ -338,13 +396,17 @@ async fn cerrar(State(e): State<Comun>, texto: String) -> Response {
     respuesta_json(&out, true, false)
 }
 
-/// Quitar o buscar logos de desarrolladoras: llega en la etapa 6.
+/// Revisar logos de desarrolladoras: quitar uno equivocado o buscarlo otra vez (nunca se borra: va a logos/papelera).
 async fn logo_de_desarrolladora(State(e): State<Comun>, texto: String) -> Response {
     let v = match cuerpo(&texto) { Ok(v) => v, Err(r) => return r };
-    let nombre = v.get("name").and_then(Value::as_str).unwrap_or("");
-    let lib = e.biblioteca();
-    if nombre.is_empty() || !lib.todas_desarrolladoras.iter().any(|d| d.etiqueta == nombre) { return StatusCode::BAD_REQUEST.into_response(); }
-    respuesta_json(&json!({ "ok": false, "error": "La búsqueda de logos llega en la etapa 6 de la mudanza a Rust." }), false, false)
+    let nombre = v.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    if nombre.is_empty() || !e.biblioteca().todas_desarrolladoras.iter().any(|d| d.etiqueta == nombre) { return (StatusCode::BAD_REQUEST, "{}").into_response(); }
+    let accion = v.get("action").and_then(Value::as_str).unwrap_or("").to_string();
+    let out = bloquear(move || {
+        match accion.as_str() { "quitar" => e.logos.quitar(&nombre), "buscar" => e.logos.investigar(&nombre), _ => {} }
+        json!({ "ok": true, "logo": e.logos.url(&nombre), "pending": e.logos.pendientes() })
+    }).await.unwrap_or(Value::Null);
+    respuesta_json(&out, false, false)
 }
 
 // ---------- API de lectura ----------
@@ -377,10 +439,24 @@ fn api(e: &Comun, ruta: &str, q: &HashMap<String, String>) -> Option<Value> {
     Some(match ruta {
         "/api/library" => {
             let mut c = e.cache_de_plataformas();
-            lib.api_biblioteca(&p, c.as_mut()?, &e.logos)
+            let resumen = e.resumen_de_recomendados();
+            lib.api_biblioteca(&p, c.as_mut()?, &e.logos, resumen)
         }
         "/api/recent" => json!({ "count": lib.ids_recientes(&st).len() }),
-        "/api/recomendados" => json!({ "filas": [] }), // etapa 6
+        "/api/recomendados" if arg("resumen").is_some_and(|v| !v.is_empty()) => json!({ "filas": e.resumen_de_recomendados() }),
+        "/api/recomendados" => {
+            // Las filas con sus juegos ya armados (con medios) y la frase de por qué se recomiendan.
+            let filas: Vec<Value> = e.recomendados().iter().filter_map(|f| {
+                let juegos: Vec<Value> = f.juegos.iter().filter_map(|x| {
+                    let g = lib.juego(&x.id)?;
+                    let mut v = lib.juego_publico(g, &p, true);
+                    if let Value::Object(o) = &mut v { o.insert("razon".into(), json!(x.razon)); }
+                    Some(v)
+                }).collect();
+                if juegos.is_empty() { None } else { Some(json!({ "id": f.id, "titulo": f.titulo, "semilla": f.semilla, "juegos": juegos })) }
+            }).collect();
+            json!({ "filas": filas })
+        }
         "/api/games" => lib.api_juegos(arg("mode"), arg("platform"), &p),
         "/api/random" => lib.api_azar(arg("n"), arg("category"), &p),
         "/api/status" => e.lanzador.estado(),
@@ -393,13 +469,13 @@ fn api(e: &Comun, ruta: &str, q: &HashMap<String, String>) -> Option<Value> {
             json!({ "ok": true, "total": e.biblioteca().juegos.len() })
         }
         "/api/devlogos" => {
-            // El reintento (`retry`) y la cola de búsqueda llegan en la etapa 6.
+            if arg("retry").is_some_and(|v| !v.is_empty()) { e.logos.reintentar(); e.buscar_logos(true); }
             if let Some(n) = arg("name").filter(|n| !n.is_empty()) {
                 json!({ "logo": e.logos.url(n), "origen": e.logos.origen(n) })
             } else {
                 let logos: Map<String, Value> = lib.todas_desarrolladoras.iter()
                     .map(|d| (d.etiqueta.clone(), e.logos.url(&d.etiqueta).map(Value::String).unwrap_or(Value::Null))).collect();
-                json!({ "pending": 0, "logos": logos })
+                json!({ "pending": e.logos.pendientes(), "logos": logos })
             }
         }
         "/api/setup" => json!({ "ok": datos::es_launchbox(&lb), "path": lb, "candidates": datos::buscar_launchbox(), "dataDir": e.rutas.datos.to_string_lossy() }),
@@ -476,4 +552,124 @@ async fn archivos_get(State(e): State<Comun>, metodo: Method, uri: Uri, cabecera
     if let Some(rel) = ruta.strip_prefix("/mk/") { return archivos::servir(&metodo, &cabeceras, &e.rutas.marcas(), rel, true).await; }
     let rel = if ruta == "/" { "index.html" } else { ruta.as_str() };
     archivos::servir(&metodo, &cabeceras, &e.rutas.publico(), rel, false).await
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Pide algo al servidor con un TCP a mano: (código, cuerpo).
+    fn pedir(puerto: u16, metodo: &str, ruta: &str, cuerpo: &str, marca: bool) -> (u16, String) {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", puerto)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let extra = if marca { "X-Pandora: 1\r\n" } else { "" };
+        write!(s, "{metodo} {ruta} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{cuerpo}", cuerpo.len()).unwrap();
+        let mut crudo = Vec::new();
+        let _ = s.read_to_end(&mut crudo);
+        let t = String::from_utf8_lossy(&crudo).into_owned();
+        let (cab, cuerpo) = t.split_once("\r\n\r\n").unwrap_or((&t, ""));
+        let codigo = cab.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        let cuerpo = if cab.to_lowercase().contains("transfer-encoding: chunked") {
+            // cuerpo en trozos: tamaño en hexadecimal, CRLF, datos, CRLF…
+            let (mut out, mut resto) = (String::new(), cuerpo);
+            while let Some((n, r)) = resto.split_once("\r\n") {
+                let n = usize::from_str_radix(n.trim(), 16).unwrap_or(0);
+                if n == 0 || r.len() < n { break; }
+                out.push_str(&r[..n]);
+                resto = r[n..].trim_start_matches("\r\n");
+            }
+            out
+        } else { cuerpo.to_string() };
+        (codigo, cuerpo)
+    }
+    fn json_de(puerto: u16, ruta: &str) -> Value { serde_json::from_str(&pedir(puerto, "GET", ruta, "", false).1).unwrap_or(Value::Null) }
+    fn ids(v: &Value) -> Vec<String> { v.as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect() }
+
+    #[test]
+    fn servidor_biblioteca_marcas_y_peticiones_protegidas() {
+        let tmp = std::env::temp_dir().join(format!("pandora-srv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (app, lb, datos) = (tmp.join("app"), tmp.join("LaunchBox"), tmp.join("datos"));
+        std::fs::create_dir_all(lb.join("Data").join("Platforms")).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(lb.join("Data").join("Platforms.xml"), "<?xml version=\"1.0\"?>\n<LaunchBox><Platform><Name>Sega Genesis</Name><Category>Consoles</Category></Platform></LaunchBox>").unwrap();
+        let mut juegos = String::from("<?xml version=\"1.0\"?>\n<LaunchBox>\
+            <Game><ID>a</ID><Title>Uno</Title><Platform>Sega Genesis</Platform><Developer>Sega</Developer><PlayMode>Un Jugador</PlayMode><MaxPlayers>1</MaxPlayers><Genre>Platform</Genre></Game>\
+            <Game><ID>b</ID><Title>Dos</Title><Platform>Sega Genesis</Platform><Developer>Capcom</Developer><PlayMode>Un Jugador; Multijugador</PlayMode><MaxPlayers>2</MaxPlayers><Genre>Fighting</Genre></Game>");
+        for i in 0..24 {
+            let n = format!("{:02}", i + 1);
+            juegos += &format!("<Game><ID>g{n}</ID><Title>Juego {n}</Title><Platform>Sega Genesis</Platform><Developer>Sega</Developer><PlayMode>Un Jugador</PlayMode><MaxPlayers>1</MaxPlayers><Genre>Platform</Genre><ApplicationPath>Games\\{n}.zip</ApplicationPath><CommunityStarRating>{:.1}</CommunityStarRating><CommunityStarRatingTotalVotes>{}</CommunityStarRatingTotalVotes></Game>", 3.0 + i as f64 / 10.0, 20 + i);
+        }
+        juegos += "</LaunchBox>";
+        std::fs::write(lb.join("Data").join("Platforms").join("Sega Genesis.xml"), juegos).unwrap();
+        // Estadísticas de Recientes: mismas reglas que la prueba de Node.
+        let mut st = Map::new();
+        let p = |plays: u32, last: &str| json!({ "plays": plays, "seconds": 60, "last": last });
+        st.insert("g21".into(), p(1, "2026-01-01"));
+        st.insert("g22".into(), p(1, "2026-01-01"));
+        st.insert("fantasma".into(), p(1, "2026-11-30"));
+        st.insert("g23".into(), json!({ "plays": 0, "seconds": 0, "last": "" }));
+        for i in 1..=20 { st.insert(format!("g{i:02}"), p(1, &format!("2026-02-{i:02}"))); }
+        st.insert("g01".into(), p(1, "2026-02-05"));
+        st.insert("a".into(), json!({ "plays": 2, "seconds": 100, "last": "2026-02-20", "lastAt": "2026-02-20T10:00:00.000Z" }));
+        st.insert("b".into(), json!({ "plays": 1, "seconds": 100, "last": "2026-02-20", "lastAt": "2026-02-20T18:30:00.000Z" }));
+        std::fs::create_dir_all(datos.join("marcas").join("anillo")).unwrap();
+        std::fs::write(datos.join("estadisticas.json"), serde_json::to_string(&Value::Object(st)).unwrap()).unwrap();
+        std::fs::write(datos.join("marcas").join("anillo").join("logo.png"), "x").unwrap();
+        std::fs::write(datos.join("marcas").join("anillo").join("move.wav"), "x").unwrap();
+        std::fs::write(datos.join("config.json"), json!({ "launchboxPath": lb.to_string_lossy() }).to_string()).unwrap();
+        std::fs::write(datos.join("ajustes.json"), r#"{"devLogos":false}"#).unwrap(); // sin buscar logos en internet
+        std::env::remove_var("LB_PATH");
+
+        let estado = Estado::nuevo(Rutas { app, datos: datos.clone() });
+        let puerto = arrancar(estado).unwrap();
+
+        let lib = json_de(puerto, "/api/library");
+        assert_eq!(lib["total"], 26);
+        let etiquetas: Vec<&str> = lib["developersAll"].as_array().unwrap().iter().map(|d| d["label"].as_str().unwrap()).collect();
+        assert_eq!(etiquetas, vec!["Capcom", "Sega"]);
+        // Recientes: máximo 20, del más nuevo al más viejo; sin juegos fuera de la biblioteca ni partidas sin fecha.
+        assert_eq!(lib["recent"], json!({ "count": 20 }));
+        assert_eq!(json_de(puerto, "/api/recent"), json!({ "count": 20 }));
+        let rec = json_de(puerto, "/api/games?mode=recent");
+        let r = ids(&rec["games"]);
+        assert_eq!(r.len(), 20);
+        assert_eq!(&r[..4], ["b", "a", "g20", "g19"]);
+        assert_eq!(&r[17..], ["g05", "g01", "g04"]);
+        assert!(!r.iter().any(|i| ["g02", "g03", "fantasma", "g21", "g22", "g23"].contains(&i.as_str())));
+        // Recomendados: filas con juegos de la biblioteca, cada uno con su razón y sus medios; el resumen coincide.
+        let recs = json_de(puerto, "/api/recomendados");
+        let filas = recs["filas"].as_array().unwrap();
+        assert!(filas.len() >= 2 && filas.iter().any(|f| f["id"] == "parati"));
+        let mut vistos = std::collections::HashSet::new();
+        for f in filas {
+            let js = f["juegos"].as_array().unwrap();
+            assert!(f["titulo"].as_str().is_some_and(|t| !t.is_empty()) && !js.is_empty() && js.len() <= 20, "{}", f["id"]);
+            for g in js {
+                assert!(g["razon"].is_string() && g["media"].is_object() && g["title"].is_string());
+                assert!(g.get("appPath").is_none(), "no se filtran rutas");
+                assert!(vistos.insert(g["id"].as_str().unwrap().to_string()), "un juego no se repite entre filas");
+            }
+        }
+        let resumen = json_de(puerto, "/api/recomendados?resumen=1");
+        let esperado: Vec<Value> = filas.iter().map(|f| json!({ "id": f["id"], "titulo": f["titulo"], "count": f["juegos"].as_array().unwrap().len() })).collect();
+        assert_eq!(resumen["filas"], Value::Array(esperado));
+        assert_eq!(lib["recs"], resumen["filas"]);
+        // Un favorito cambia las filas (se vuelven a calcular) y se quita sin problema.
+        assert_eq!(pedir(puerto, "POST", "/api/favorite", r#"{"id":"g01","value":true}"#, true).0, 200);
+        assert!(json_de(puerto, "/api/recomendados?resumen=1")["filas"].as_array().unwrap().len() >= 2);
+        assert_eq!(pedir(puerto, "POST", "/api/favorite", r#"{"id":"g01","value":false}"#, true).0, 200);
+        let mk = json_de(puerto, "/api/marcas");
+        assert!(mk["temas"]["anillo"]["logo"].is_string() && mk["temas"]["anillo"]["sounds"]["move"].is_string());
+        // Peticiones protegidas
+        assert_eq!(pedir(puerto, "POST", "/api/settings", "{}", false).0, 403);
+        assert_eq!(pedir(puerto, "POST", "/api/settings", "{}", true).0, 200);
+        assert_eq!(pedir(puerto, "GET", "/api/dry?id=a", "", false).0, 404);
+        assert_eq!(pedir(puerto, "GET", "/%E0%A4%A", "", false).0, 400);
+        // Logos: nombre desconocido → 400; con ajustes devLogos=false no hay búsqueda sola.
+        assert_eq!(pedir(puerto, "POST", "/api/devlogo", r#"{"name":"Nadie","action":"buscar"}"#, true).0, 400);
+        assert_eq!(json_de(puerto, "/api/devlogos")["pending"], 0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

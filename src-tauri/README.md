@@ -38,7 +38,8 @@ Variables de entorno:
 | `src/xml.rs` | Lector de los XML planos de LaunchBox | `records`, `decode` |
 | `src/orden.rs` | Orden de textos igual a `localeCompare(…, 'es')` (ICU4X) | |
 | `src/archivos.rs` | Archivos con `Range`, tipos y rutas seguras | `sendFile` |
-| `src/logos.rs` | Solo `url()` de los logos de desarrolladoras (la búsqueda llega en la etapa 6) | `lib/logos.js` |
+| `src/logos.rs` | Logos de desarrolladoras: los que ya hay, la búsqueda en segundo plano (Wikidata y Wikipedia, con `ureq`), `origen.json`, quitar (a `logos/papelera`) y buscar de nuevo | `lib/logos.js` |
+| `src/recomendar.rs` | Las ocho filas de recomendados (Porque jugaste, Para ti, Acompañado, 3D, 2D, Joyas, Series, Cortas) con la misma aritmética que JavaScript | `lib/recomendar.js` |
 | `src/lanzador.rs` | Arma la línea de comandos como LaunchBox, abre el juego, lo sigue, lo cierra, anota la partida; vigía del control y de la ventana; `/api/launch`, `/api/close`, `/api/status` | `lib/launch.js` |
 | `src/ventanas.rs` | Windows: XInput, árbol de procesos (Toolhelp32), ventanas del juego, prioridad, poner al frente | `lib/win.js` |
 | `src/datos.rs` | Rutas, lectura y escritura de `datos/`, registro, búsqueda de LaunchBox | partes de `server.js` |
@@ -47,6 +48,9 @@ Variables de entorno:
 | `pruebas/cdp.js` | Evalúa JavaScript en la ventana por CDP: `node cdp.js <puerto> "<expresión>"` | |
 | `pruebas/lineas.js` | Compara la línea de comandos que arman Node y Rust para cada juego y aplicación adicional, sin abrir nada | |
 | `pruebas/cdp-modulo.js` | Como `cdp.js` pero evalúa dentro de `app.js` (es un módulo): `node cdp-modulo.js <puerto> 244 "Playing.launch(…)"` | |
+| `pruebas/recs.js` | Compara los recomendados de Node y Rust con seis historiales inventados (`PANDORA_AHORA` fija la fecha de hoy) | |
+| `pruebas/ahora.js` | Precarga de Node para `recs.js`: le inyecta la fecha fija | |
+| `pruebas/logos.js` | Compara la búsqueda de logos de Node y Rust con unos nombres (usa internet) | |
 | `pruebas/ventana.ps1` | Minimiza (6) o restaura (9) la ventana de Pandora | |
 
 ## Probar contra Node (comparador)
@@ -98,15 +102,17 @@ Node se levanta dentro del script con el lanzador envuelto, así que tampoco abr
 
 ## Límites conocidos
 
-- `/api/recomendados` y `recs` de `/api/library` salen vacíos (etapa 6); el comparador ignora `recs`.
-- Buscar, quitar o reintentar logos de desarrolladoras (`/api/devlogo`, `?retry=1`) llega en la etapa 6; ya se muestran los que existen.
+- Los recomendados cambian con la fecha de hoy; para comparar con Node se fija con `PANDORA_AHORA=<milisegundos>` (solo pruebas).
+- La búsqueda de logos usa internet (Wikidata y Wikipedia). Aceptan el alias de una empresa (ITL → Infosys), igual que Node.
+  En Node, `research` mientras corre otra búsqueda saca de la cola el nombre equivocado; en Rust no.
 - El actualizador es de la etapa 7.
 
 ## Estado
 
-Etapa 5 de 7: juegos y control. Con la biblioteca real (5,800 juegos, 43 plataformas) las respuestas de Rust son idénticas a las
+Etapa 6 de 7: recomendados, logos y pruebas (`cargo test`: 38 pruebas, incluida la del servidor con una biblioteca pequeña).
+Etapa 5: juegos y control. Con la biblioteca real (5,800 juegos, 43 plataformas) las respuestas de Rust son idénticas a las
 de Node (2,448 pruebas del comparador) y también las 7,103 líneas de comandos (juegos y aplicaciones adicionales). Probado en Atlas
 desde la interfaz: RetroArch, Dolphin, eden (Switch), un `.lnk` y un `.exe` abren, quedan al frente, Pandora se minimiza, se cierran
 con el botón o solos, y Pandora vuelve al frente. **Sin probar:** la combinación del control (no había control conectado) y un acceso
-de Steam que regresa enseguida. Faltan recomendados y logos (6) y el actualizador (7).
+de Steam que regresa enseguida. Los recomendados salen idénticos a Node en seis historiales (`recs.js`, 6/6) y los logos buscados coinciden (`logos.js`). Falta el actualizador (7).
 El plan completo está en las notas del proyecto, fuera del repositorio.

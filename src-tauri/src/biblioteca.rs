@@ -381,7 +381,7 @@ impl Biblioteca {
     }
 
     /// `/api/library`. `plat_cache` da los medios de plataformas y categorías (guardados en datos/).
-    pub fn api_biblioteca(&self, p: &Propios, cache: &mut CachePlat, logos: &Logos) -> Value {
+    pub fn api_biblioteca(&self, p: &Propios, cache: &mut CachePlat, logos: &Logos, recs: Value) -> Value {
         let lb = Path::new(&self.lb);
         let mut cats: Vec<(String, Vec<Value>, usize)> = Vec::new();
         for pl in &self.plataformas {
@@ -417,7 +417,7 @@ impl Biblioteca {
             "series": inicio,
             "seriesAll": todas,
             "recent": { "count": self.ids_recientes(p.stats).len() },
-            "recs": [],
+            "recs": recs,
             "empty": self.vacia,
             "path": self.lb,
         })

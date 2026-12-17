@@ -10,6 +10,7 @@ mod logos;
 mod medios;
 mod meta;
 mod orden;
+mod recomendar;
 mod servidor;
 mod ventanas;
 mod xml;
