@@ -103,6 +103,11 @@ pub fn ruta_del_programa() -> PathBuf {
     match s.strip_suffix(".anterior") { Some(b) => PathBuf::from(b), None => p }
 }
 
+/// Lo que trae la versión de Electron junto a su Pandora.exe (y la de Rust ya no usa).
+const RESTOS_ELECTRON: [&str; 19] = ["resources", "locales", "LICENSES.chromium.html", "chrome_100_percent.pak", "chrome_200_percent.pak",
+    "d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "ffmpeg.dll", "icudtl.dat", "libEGL.dll", "libGLESv2.dll", "resources.pak",
+    "snapshot_blob.bin", "v8_context_snapshot.bin", "version", "vk_swiftshader.dll", "vk_swiftshader_icd.json", "vulkan-1.dll"];
+
 pub struct Actualizador {
     /// Carpeta del programa (ahí están `public/` y `docs/`).
     app: PathBuf,
@@ -253,6 +258,8 @@ impl Actualizador {
             Err(e) if e.starts_with("GitHub respondió 404") => return Ok(None),
             Err(e) => return Err(e),
         };
+        // Los releases de prueba no se instalan solos (PANDORA_PRERELEASE=1 solo para probarlos).
+        if rel.get("prerelease").and_then(Value::as_bool) == Some(true) && std::env::var_os("PANDORA_PRERELEASE").is_none() { return Ok(None); }
         let Some(a) = rel.get("assets").and_then(Value::as_array).and_then(|a| a.iter().find(|x| texto(x, "name").eq_ignore_ascii_case(PROGRAMA))) else { return Ok(None) };
         let b = pedir(&texto(a, "browser_download_url"), "application/octet-stream")?;
         if let Some(t) = a.get("size").and_then(Value::as_u64) { if t != b.len() as u64 { return Err(format!("{PROGRAMA} llegó incompleto")); } }
@@ -287,6 +294,7 @@ impl Actualizador {
 
     /// Lo que quedó de una actualización del programa ya confirmada (`.anterior`, `.fallida`) va a la papelera.
     fn limpiar_programas_viejos(&self) {
+        self.terminar_mudanza();
         for suf in [".anterior", ".fallida"] {
             let p = junto(&self.programa, suf);
             if p.exists() {
@@ -294,6 +302,27 @@ impl Actualizador {
                 if mover(&p, &dest).is_err() { let _ = std::fs::remove_dir_all(dest.parent().unwrap_or(&dest)); }
             }
         }
+    }
+
+    /// Después de mudarse desde Electron (lib/migrar.js) y de arrancar bien: los archivos de Electron que quedaron junto al
+    /// programa van a datos/actualizacion/papelera/electron-<fecha> (no se borran; ya no hacen falta).
+    fn terminar_mudanza(&self) {
+        let mut st = self.estado();
+        let Some(m) = st.remove("migracion") else { return };
+        let dir = self.programa.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut movidos = 0;
+        if dir.join("resources").join("app").join("main.js").exists() {
+            let dest = self.papelera().join(format!("electron-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+            for n in RESTOS_ELECTRON {
+                let p = dir.join(n);
+                if p.exists() && std::fs::create_dir_all(&dest).is_ok() && std::fs::rename(&p, dest.join(n)).is_ok() { movidos += 1; }
+            }
+        }
+        st.insert("migrada".into(), json!({ "desde": "electron", "version": m.get("version").cloned().unwrap_or(Value::Null), "fecha": ahora() }));
+        self.guardar(st);
+        let viejo = self.base.join("estado-electron.json");
+        if viejo.exists() { let _ = mover(&viejo, &self.papelera().join(format!("electron-estado-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")))); }
+        self.log(&format!("Mudanza desde Electron terminada: {movidos} archivos y carpetas de Electron a datos/actualizacion/papelera."));
     }
 
     /// Instala lo pendiente. Devuelve cuántos archivos tocó y si cambió el programa.
@@ -522,6 +551,34 @@ mod pruebas {
         assert!(matches!(a.al_arrancar(), Arranque::Seguir(0)));
         assert!(!junto(&app.join(PROGRAMA), ".fallida").exists());
         assert!(std::fs::read_dir(a.papelera()).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("programa-")));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tras_mudarse_desde_electron_sus_archivos_van_a_la_papelera() {
+        let tmp = std::env::temp_dir().join(format!("pandora-act3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let rutas = Rutas { app: tmp.clone(), datos: tmp.join("datos") };
+        std::fs::create_dir_all(tmp.join("resources").join("app")).unwrap();
+        std::fs::create_dir_all(tmp.join("locales")).unwrap();
+        std::fs::create_dir_all(tmp.join("public")).unwrap();
+        for f in ["resources/app/main.js", "locales/es.pak", "ffmpeg.dll", "LEEME.txt", "Pandora.exe", "Pandora.exe.anterior", "public/app.js"] {
+            std::fs::write(tmp.join(f), "x").unwrap();
+        }
+        let a = Actualizador::con(&rutas, tmp.join("Pandora.exe"));
+        let mut st = Map::new();
+        st.insert("sha".into(), json!("d".repeat(40)));
+        st.insert("migracion".into(), json!({ "desde": "electron", "version": "1.7.0" }));
+        a.guardar(st);
+        // Primer arranque ya confirmado (sin «probando»): limpia.
+        assert!(matches!(a.al_arrancar(), Arranque::Seguir(0)));
+        for f in ["resources", "locales", "ffmpeg.dll", "Pandora.exe.anterior"] { assert!(!tmp.join(f).exists(), "{f}"); }
+        for f in ["LEEME.txt", "Pandora.exe", "public/app.js"] { assert!(tmp.join(f).exists(), "{f}"); }
+        let st = a.estado();
+        assert!(!st.contains_key("migracion"));
+        assert_eq!(st["migrada"]["version"], "1.7.0");
+        let elec: Vec<_> = std::fs::read_dir(a.papelera()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(elec.iter().any(|n| n.starts_with("electron-")), "{elec:?}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

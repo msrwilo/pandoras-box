@@ -121,5 +121,76 @@ test('actualización: solo se instala el programa, nunca datos ni documentos', (
   for (const p of ['datos/ajustes.json', 'node_modules/koffi/index.js', 'docs/capturas/a.png', 'test/pandora.test.js', 'README.md', 'LICENSE', 'config.json', 'src-tauri/src/main.rs', 'src-tauri/Cargo.toml']) assert.ok(!incluido(p), p);
 });
 
+test('mudanza a Rust: baja, cambia el programa y regresa a Electron si no arranca', async () => {
+  const crypto = require('crypto');
+  const { crear } = require('../lib/migrar.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pandora-mudanza-'));
+  const exeDir = path.join(tmp, "Pandora's Box"), appDir = path.join(exeDir, 'resources', 'app'), dataDir = path.join(exeDir, 'datos');
+  const exe = path.join(exeDir, 'Pandora.exe');
+  fs.mkdirSync(path.join(appDir, 'public', 'themes'), { recursive: true });
+  fs.mkdirSync(path.join(appDir, 'docs'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'actualizacion'), { recursive: true });
+  fs.writeFileSync(exe, 'programa de electron');
+  fs.writeFileSync(path.join(appDir, 'public', 'app.js'), 'interfaz');
+  fs.writeFileSync(path.join(appDir, 'public', 'themes', 'x.css'), 'tema');
+  fs.writeFileSync(path.join(appDir, 'docs', 'GUIA.md'), 'guía');
+  fs.writeFileSync(path.join(appDir, 'config.json'), JSON.stringify({ port: 7777, launchboxPath: 'E:\\LaunchBox' }));
+  fs.writeFileSync(path.join(dataDir, 'favoritos.json'), '{"a":true}');
+  const sha = 'c'.repeat(40);
+  fs.writeFileSync(path.join(dataDir, 'actualizacion', 'estado.json'), JSON.stringify({ sha, archivos: ['main.js', 'public/app.js'] }));
+  // Un «programa» de Rust de mentira: empieza con MZ y pesa más de 1 MB.
+  const rust = Buffer.alloc(1_200_000, 7); rust[0] = 0x4d; rust[1] = 0x5a;
+  const suma = crypto.createHash('sha256').update(rust).digest('hex');
+  let digest = 'sha256:' + suma, prerelease = false;
+  const fetchReal = global.fetch;
+  global.fetch = async url => {
+    if (/releases\/latest$/.test(url)) return { ok: true, json: async () => ({ tag_name: 'v9.0.0', prerelease, assets: [{ name: 'pandora.exe', size: rust.length, digest, browser_download_url: 'https://descarga/pandora.exe' }] }) };
+    if (url === 'https://descarga/pandora.exe') return { ok: true, arrayBuffer: async () => rust.buffer.slice(rust.byteOffset, rust.byteOffset + rust.length) };
+    return { ok: false, status: 404 };
+  };
+  const registro = [];
+  const m = (webview2 = () => '120.0') => crear({ exeDir, appDir, dataDir, exe, empaquetada: true, log: x => registro.push(x), webview2 });
+  const estado = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'actualizacion', 'estado.json'), 'utf8'));
+  try {
+    if (process.platform !== 'win32' || process.arch !== 'x64') return;
+    // Sin WebView2 no se muda.
+    assert.strictEqual(await m(() => null).revisar(), null);
+    assert.strictEqual(estado().sinWebView2, '9.0.0');
+    // Dañado: no queda nada pendiente.
+    digest = 'sha256:' + '0'.repeat(64);
+    await assert.rejects(m().revisar(), /dañado/);
+    assert.ok(!m().pendiente());
+    digest = 'sha256:' + suma;
+    const r = await m().revisar();
+    assert.strictEqual(r.estado, 'lista');
+    assert.ok(m().pendiente());
+    // Cambio de programa: Electron queda como .anterior, Rust en su lugar, la pantalla y la guía junto al programa.
+    assert.strictEqual(m().alArrancar(), true);
+    assert.ok(fs.readFileSync(exe).equals(rust));
+    assert.strictEqual(fs.readFileSync(exe + '.anterior', 'utf8'), 'programa de electron');
+    assert.strictEqual(fs.readFileSync(path.join(exeDir, 'public', 'themes', 'x.css'), 'utf8'), 'tema');
+    assert.strictEqual(fs.readFileSync(path.join(exeDir, 'docs', 'GUIA.md'), 'utf8'), 'guía');
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8')).launchboxPath, 'E:\\LaunchBox');
+    assert.strictEqual(fs.readFileSync(path.join(dataDir, 'favoritos.json'), 'utf8'), '{"a":true}');
+    const st = estado();
+    assert.deepStrictEqual(st.probando, { sha, intentos: 0 });
+    assert.strictEqual(st.migracion.version, '9.0.0');
+    const resp = JSON.parse(fs.readFileSync(path.join(dataDir, 'actualizacion', 'respaldo', 'manifiesto.json'), 'utf8'));
+    assert.strictEqual(resp.programa, exe);
+    assert.ok(!m().pendiente());
+    // Rust no arrancó: Electron regresa, Rust va a la papelera y esa versión no se vuelve a intentar.
+    assert.strictEqual(m().revertir(), true);
+    assert.strictEqual(fs.readFileSync(exe, 'utf8'), 'programa de electron');
+    assert.ok(!fs.existsSync(exe + '.anterior') && !fs.existsSync(exe + '.fallida'));
+    const st2 = estado();
+    assert.strictEqual(st2.rustFallido, '9.0.0');
+    assert.strictEqual(st2.sha, sha);
+    assert.ok(!st2.migracion && !st2.probando);
+    assert.strictEqual(await m().revisar(), null);
+    // Un release de prueba no es «latest» (GitHub no lo da); con otra versión publicada sí se vuelve a intentar.
+    assert.ok(registro.some(x => /no arrancó en esta PC/.test(x)));
+  } finally { global.fetch = fetchReal; }
+});
+
 // El servidor y sus búsquedas en segundo plano siguen vivos: se cierra el proceso al terminar.
 test.after(() => setTimeout(() => process.exit(process.exitCode || 0), 300).unref());

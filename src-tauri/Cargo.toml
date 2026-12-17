@@ -1,6 +1,6 @@
 [package]
 name = "pandora"
-version = "1.6.3"
+version = "1.7.0"
 description = "Pandora's Box: interfaz a pantalla completa para LaunchBox (versión en Rust)"
 license = "MIT"
 edition = "2021"

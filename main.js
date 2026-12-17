@@ -21,8 +21,12 @@ const DATA_DIR = process.env.PANDORA_DATA;
 function logArranque(m) {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); fs.appendFileSync(path.join(DATA_DIR, 'registro.txt'), `${new Date().toLocaleString('es-MX', { hour12: false })}  ${m}\n`); } catch {}
 }
+// Mudanza automática a la versión en Rust (lib/migrar.js). Si el módulo falla, Pandora sigue en Electron.
+let mig = null;
+try { mig = require('./lib/migrar.js').crear({ exeDir, appDir: __dirname, dataDir: DATA_DIR, log: logArranque, empaquetada: app.isPackaged }); }
+catch (e) { logArranque('Mudanza a Rust: no se pudo cargar (' + e.message + ')'); }
 let upd = null;
-try { upd = require('./lib/actualizar.js').crear({ appDir: __dirname, dataDir: DATA_DIR, log: logArranque }); }
+try { upd = require('./lib/actualizar.js').crear({ appDir: __dirname, dataDir: DATA_DIR, log: logArranque, migrar: mig }); }
 catch (e) { logArranque('Actualización: no se pudo cargar el actualizador (' + e.message + ')'); }
 const autoActualizar = () => { try { return JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'ajustes.json'), 'utf8')).autoUpdate !== false; } catch { return true; } };
 const reiniciar = () => { app.relaunch(); app.exit(0); };
@@ -39,9 +43,22 @@ app.whenReady().then(async () => {
   const appDir = __dirname;
   // Lo que se descargó en la sesión anterior se instala aquí, antes de cargar nada más.
   // Si cambió este archivo, el preload o el actualizador, se reinicia para usar los nuevos.
+  // Si una mudanza a Rust no funcionó (Rust regresó solo a Electron), se deja todo como antes.
+  try { if (mig) mig.limpiarFallida(); } catch (e) { logArranque('Mudanza a Rust: ' + e.message); }
   let instalados = [];
-  try { instalados = upd && upd.hayPendiente() ? upd.instalarPendiente() : []; } catch {}
-  if (instalados.some(f => /^(main|preload)\.js$|^lib\/actualizar\.js$|^package\.json$/.test(f))) return reiniciar();
+  try { instalados = upd && upd.hayArchivosPendientes() ? upd.instalarPendiente() : []; } catch {}
+  if (instalados.some(f => /^(main|preload)\.js$|^lib\/(actualizar|migrar)\.js$|^package\.json$/.test(f))) return reiniciar();
+  // Mudanza a Rust ya descargada (solo si en este arranque no se instaló nada más): Pandora.exe pasa a ser el de Rust; este
+  // proceso lo abre, se queda vigilando sin ventana y, si Rust no muestra la pantalla, regresa a Electron.
+  let mudando = false;
+  try { mudando = !!(mig && !instalados.length && mig.alArrancar()); } catch (e) { logArranque('Mudanza a Rust: ' + e.message); }
+  if (mudando) {
+    mig.vigilar(() => app.exit(0), () => {
+      try { if (mig.revertir()) { app.relaunch({ execPath: process.execPath }); } } catch (e) { logArranque('Mudanza a Rust: no pude regresar (' + e.message + ')'); }
+      app.exit(0);
+    });
+    return;
+  }
   let srv, port;
   try {
     srv = require(path.join(appDir, 'server.js'));
