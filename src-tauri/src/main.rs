@@ -5,11 +5,13 @@
 mod archivos;
 mod biblioteca;
 mod datos;
+mod lanzador;
 mod logos;
 mod medios;
 mod meta;
 mod orden;
 mod servidor;
+mod ventanas;
 mod xml;
 
 use serde_json::{json, Value};
@@ -40,6 +42,29 @@ fn mostrar(app: &AppHandle) {
     }
 }
 
+/// Al terminar un juego: Pandora vuelve al frente. Si Windows no la deja (bloqueo de primer plano),
+/// se usa el mismo truco con que el lanzador pone el juego al frente.
+#[cfg(windows)]
+fn volver_al_frente(app: &AppHandle, rutas: &datos::Rutas) {
+    mostrar(app);
+    let Some(w) = app.get_webview_window("main") else { return };
+    let Ok(hwnd) = w.hwnd() else { return };
+    let h = hwnd.0 as isize;
+    let (app, rutas) = (app.clone(), rutas.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let antes = ventanas::al_frente_ahora().0;
+        if antes == h { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = app.run_on_main_thread(move || { let _ = tx.send(ventanas::poner_al_frente(h)); });
+        let mut como = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or("sin respuesta");
+        if como != "directo" && como != "forzado" { como = ventanas::rescatar(h).unwrap_or(como); }
+        datos::registrar(&rutas, &format!("Pandora vuelve al frente ({como}; ventana {h}, al frente estaba {antes})"));
+    });
+}
+#[cfg(not(windows))]
+fn volver_al_frente(app: &AppHandle, _rutas: &datos::Rutas) { mostrar(app); }
+
 #[tauri::command]
 fn salir(app: AppHandle) { app.exit(0); }
 
@@ -69,6 +94,15 @@ fn buscar_actualizacion() -> Value { json!({ "estado": "apagada" }) }
 fn reiniciar_para_actualizar() {}
 
 fn main() {
+    // Ayudante para poner una ventana al frente (ver ventanas::rescatar). No pasa por la instancia única ni abre ventana.
+    #[cfg(windows)]
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if a.len() == 3 && a[1] == "--al-frente" {
+            let ok = a[2].parse::<isize>().map(ventanas::como_alt_tab).unwrap_or(false);
+            std::process::exit(if ok { 0 } else { 1 });
+        }
+    }
     let rutas = datos::Rutas::detectar();
     let _ = std::fs::create_dir_all(&rutas.datos);
 
@@ -79,6 +113,26 @@ fn main() {
         .invoke_handler(tauri::generate_handler![salir, elegir_carpeta, version, buscar_actualizacion, reiniciar_para_actualizar])
         .setup(move |app| {
             let estado = servidor::Estado::nuevo(rutas.clone());
+            // Al abrir un juego, Pandora espera a que el juego esté al frente y entonces se hace a un lado;
+            // al cerrarlo, regresa al frente.
+            let h = app.handle().clone();
+            let _ = estado.en_ventana.set(Box::new(move |f| { let _ = h.run_on_main_thread(f); }));
+            let h = app.handle().clone();
+            let r = rutas.clone();
+            let _ = estado.avisos.set(Box::new(move |ev| match ev {
+                "game-window" => {
+                    if let Some(w) = h.get_webview_window("main") { if !w.is_minimized().unwrap_or(false) { let _ = w.minimize(); } }
+                }
+                "game-end" => {
+                    let (h, r) = (h.clone(), r.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        let h2 = h.clone();
+                        let _ = h.run_on_main_thread(move || volver_al_frente(&h2, &r));
+                    });
+                }
+                _ => {}
+            }));
             let puerto = servidor::arrancar(estado)?;
             datos::registrar(&rutas, &format!("Pandora (Rust) lista en http://127.0.0.1:{puerto}"));
             // Solo para pruebas: PANDORA_SIN_VENTANA=1 deja el servidor funcionando sin abrir la ventana.

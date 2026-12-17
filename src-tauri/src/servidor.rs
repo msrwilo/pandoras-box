@@ -1,9 +1,10 @@
 // Servidor local (127.0.0.1, puerto libre). Mismas rutas y respuestas que server.js, para que la interfaz
 // (public/) no note el cambio. Etapa 4: biblioteca, juegos, medios, datos propios y archivos.
-// El lanzador de juegos llega en la etapa 5; los recomendados y la búsqueda de logos, en la 6.
+// Etapa 5: el lanzador de juegos (lanzador.rs). Los recomendados y la búsqueda de logos llegan en la 6.
 use crate::biblioteca::{Biblioteca, CachePlat, Propios};
 use crate::datos::{self, Rutas};
 use crate::logos::Logos;
+use crate::lanzador::{self, Lanzador};
 use crate::{archivos, medios};
 use axum::{
     extract::{Request, State},
@@ -17,7 +18,8 @@ use percent_encoding::percent_decode_str;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 pub struct Estado {
@@ -28,6 +30,13 @@ pub struct Estado {
     pub stats: Mutex<Map<String, Value>>,
     pub cache_plat: Mutex<Option<CachePlat>>,
     pub logos: Logos,
+    pub lanzador: Lanzador,
+    /// Sube cada vez que cambian favoritos o partidas (los recomendados se recalculan; etapa 6).
+    pub recs_ver: AtomicU64,
+    /// Avisos a la ventana: `game-start`, `game-window` (minimizarse) y `game-end` (volver al frente).
+    pub avisos: OnceLock<Box<dyn Fn(&str) + Send + Sync>>,
+    /// Corre algo en el hilo de la ventana (Windows solo deja tomar el primer plano desde ahí).
+    pub en_ventana: OnceLock<Box<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>>,
     inicio: Instant,
 }
 pub type Comun = Arc<Estado>;
@@ -56,6 +65,10 @@ impl Estado {
             logos: Logos::nuevo(&rutas.datos),
             lib: RwLock::new(Arc::new(Biblioteca::vacia(&lb))),
             cache_plat: Mutex::new(None),
+            lanzador: Lanzador::default(),
+            recs_ver: AtomicU64::new(0),
+            avisos: OnceLock::new(),
+            en_ventana: OnceLock::new(),
             lb: RwLock::new(lb),
             rutas,
             inicio: Instant::now(),
@@ -64,6 +77,14 @@ impl Estado {
 
     pub fn lb(&self) -> String { self.lb.read().map(|s| s.clone()).unwrap_or_default() }
     pub fn log(&self, msg: &str) { datos::registrar(&self.rutas, msg) }
+    pub fn avisar(&self, evento: &str) { if let Some(f) = self.avisos.get() { f(evento) } }
+    /// Corre `f` en el hilo de la ventana y espera su resultado (hasta 2 s). Sin ventana, aquí mismo.
+    pub fn en_hilo_de_ventana<R: Send + 'static>(&self, f: impl FnOnce() -> R + Send + 'static) -> Option<R> {
+        let Some(correr) = self.en_ventana.get() else { return Some(f()) };
+        let (tx, rx) = std::sync::mpsc::channel();
+        correr(Box::new(move || { let _ = tx.send(f()); }));
+        rx.recv_timeout(Duration::from_secs(2)).ok()
+    }
     pub fn biblioteca(&self) -> Arc<Biblioteca> { self.lib.read().map(|l| l.clone()).unwrap_or_else(|e| e.into_inner().clone()) }
 
     /// `loadLibrary`: vuelve a leer LaunchBox.
@@ -71,6 +92,7 @@ impl Estado {
         let t0 = Instant::now();
         let lb = self.lb();
         let nueva = Arc::new(Biblioteca::cargar(&lb));
+        if !nueva.vacia { self.lanzador.cargar(self, &lb); }
         if !nueva.vacia {
             self.log(&format!(
                 "Biblioteca: {} juegos en {} plataformas ({} ms; Pandora lleva {} ms abierta)",
@@ -132,6 +154,8 @@ impl Estado {
 
 /// Arranca el servidor en un puerto libre y devuelve el puerto.
 pub fn arrancar(estado: Comun) -> std::io::Result<u16> {
+    let xi = crate::ventanas::nombre_xinput();
+    estado.log(&format!("Funciones de Windows listas (XInput: {})", if xi.is_empty() { "no encontrado" } else { xi }));
     estado.cargar_biblioteca();
     let oyente = std::net::TcpListener::bind("127.0.0.1:0")?;
     oyente.set_nonblocking(true)?;
@@ -155,7 +179,7 @@ fn rutas(estado: Comun) -> Router {
         .route("/api/setup", get(api_get).post(elegir_launchbox))
         .route("/api/favorite", axum::routing::post(favorito))
         .route("/api/launch", axum::routing::post(lanzar))
-        .route("/api/close", axum::routing::post(lanzar))
+        .route("/api/close", axum::routing::post(cerrar))
         .route("/api/devlogo", axum::routing::post(logo_de_desarrolladora))
         .route("/api/reset", axum::routing::post(borrar_datos))
         .route("/api/{*resto}", get(api_get).post(no_existe))
@@ -267,6 +291,7 @@ async fn favorito(State(e): State<Comun>, texto: String) -> Response {
         f.insert(clave_de(v.get("id")), Value::Bool(valor));
         let _ = datos::escribir_json(&e.rutas.favoritos(), &Value::Object(f.clone()), 1);
     }
+    e.recs_ver.fetch_add(1, Ordering::Relaxed);
     respuesta_json(&json!({ "ok": true, "favorite": valor }), true, false)
 }
 
@@ -288,13 +313,29 @@ async fn borrar_datos(State(e): State<Comun>, texto: String) -> Response {
             _ => {}
         }
     }
+    e.recs_ver.fetch_add(1, Ordering::Relaxed);
     e.log(&format!("Datos borrados: {}", hecho.join(", ")));
     respuesta_json(&json!({ "ok": true, "done": hecho }), false, false)
 }
 
-/// El lanzador de juegos llega en la etapa 5.
-async fn lanzar(State(_e): State<Comun>, _texto: String) -> Response {
-    respuesta_json(&json!({ "error": "Esta versión de Pandora todavía no abre juegos (etapa 5 de la mudanza a Rust)." }), true, false)
+// ---------- Juegos ----------
+
+async fn lanzar(State(e): State<Comun>, texto: String) -> Response {
+    let v = match cuerpo(&texto) { Ok(v) => v, Err(r) => return r };
+    let id = clave_de(v.get("id"));
+    let app = v.get("app").and_then(Value::as_str).filter(|a| !a.is_empty()).map(String::from);
+    let out = bloquear(move || {
+        let out = lanzador::lanzar(&e, &id, app.as_deref());
+        if let Some(err) = out.get("error").and_then(Value::as_str) { println!("No se pudo lanzar: {err}"); }
+        out
+    }).await.unwrap_or(Value::Null);
+    respuesta_json(&out, true, false)
+}
+
+async fn cerrar(State(e): State<Comun>, texto: String) -> Response {
+    if let Err(r) = cuerpo(&texto) { return r; }
+    let out = bloquear(move || lanzador::cerrar(&e, "botón")).await.unwrap_or(Value::Null);
+    respuesta_json(&out, true, false)
 }
 
 /// Quitar o buscar logos de desarrolladoras: llega en la etapa 6.
@@ -342,7 +383,7 @@ fn api(e: &Comun, ruta: &str, q: &HashMap<String, String>) -> Option<Value> {
         "/api/recomendados" => json!({ "filas": [] }), // etapa 6
         "/api/games" => lib.api_juegos(arg("mode"), arg("platform"), &p),
         "/api/random" => lib.api_azar(arg("n"), arg("category"), &p),
-        "/api/status" => json!({ "running": null, "last": null, "exitBinding": null }), // etapa 5
+        "/api/status" => e.lanzador.estado(),
         "/api/music" => musica(&lib, arg("platform"), arg("category")),
         "/api/soundpacks" => medios::paquetes_de_sonido(Path::new(&lb)),
         "/api/marcas" => json!({ "temas": marcas(&e.rutas) }),

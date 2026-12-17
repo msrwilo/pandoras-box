@@ -2386,6 +2386,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "unicode-normalization",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

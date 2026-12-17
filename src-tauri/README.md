@@ -39,10 +39,14 @@ Variables de entorno:
 | `src/orden.rs` | Orden de textos igual a `localeCompare(…, 'es')` (ICU4X) | |
 | `src/archivos.rs` | Archivos con `Range`, tipos y rutas seguras | `sendFile` |
 | `src/logos.rs` | Solo `url()` de los logos de desarrolladoras (la búsqueda llega en la etapa 6) | `lib/logos.js` |
+| `src/lanzador.rs` | Arma la línea de comandos como LaunchBox, abre el juego, lo sigue, lo cierra, anota la partida; vigía del control y de la ventana; `/api/launch`, `/api/close`, `/api/status` | `lib/launch.js` |
+| `src/ventanas.rs` | Windows: XInput, árbol de procesos (Toolhelp32), ventanas del juego, prioridad, poner al frente | `lib/win.js` |
 | `src/datos.rs` | Rutas, lectura y escritura de `datos/`, registro, búsqueda de LaunchBox | partes de `server.js` |
 | `build.rs` + `capabilities/` | Declaran los comandos del puente y les dan permiso desde `http://127.0.0.1` | |
 | `pruebas/comparar.js` | Compara las respuestas de Node y de Rust con la misma biblioteca (ver abajo) | |
 | `pruebas/cdp.js` | Evalúa JavaScript en la ventana por CDP: `node cdp.js <puerto> "<expresión>"` | |
+| `pruebas/lineas.js` | Compara la línea de comandos que arman Node y Rust para cada juego y aplicación adicional, sin abrir nada | |
+| `pruebas/cdp-modulo.js` | Como `cdp.js` pero evalúa dentro de `app.js` (es un módulo): `node cdp-modulo.js <puerto> 244 "Playing.launch(…)"` | |
 | `pruebas/ventana.ps1` | Minimiza (6) o restaura (9) la ventana de Pandora | |
 
 ## Probar contra Node (comparador)
@@ -61,6 +65,13 @@ Compara todas las respuestas JSON (biblioteca, cada plataforma y colección, tod
 `Range`, los intentos de salirse de la carpeta y, con `--escribir`, las rutas que cambian datos y los archivos que dejan.
 Pon `"devLogos": false` en el `ajustes.json` de las dos copias para que Node no busque logos en internet.
 
+**Líneas de comandos** (sin abrir juegos): Rust con `PANDORA_EN_SECO=1` hace que `/api/launch` devuelva lo que ejecutaría.
+```
+set PANDORA_EN_SECO=1 & set PANDORA_SIN_VENTANA=1 & set PANDORA_DATA=<copia-rust> & src-tauri\target\release\pandora.exe
+node src-tauri/pruebas/lineas.js <puerto de Rust> <copia-node>
+```
+Node se levanta dentro del script con el lanzador envuelto, así que tampoco abre nada.
+
 ## Decisiones
 
 - **El servidor HTTP se queda** para que `public/` sea idéntico en las dos versiones durante la mudanza.
@@ -75,15 +86,27 @@ Pon `"devLogos": false` en el `ajustes.json` de las dos copias para que Node no 
 - **Resumen de plataformas:** `datos/cache-plataformas.json` tiene el mismo formato que el de Node (se pueden compartir). Al elegir otra
   carpeta de LaunchBox Rust lo descarta; Node lo dejaba viejo hasta el siguiente refresco.
 
+- **Volver al frente.** Si al terminar un juego Windows le da el foco a un programa abierto como administrador
+  (en Atlas, ThrottleStop), no deja que Pandora lo recupere: ni el truco de Electron (tecla Alt y `AttachThreadInput`)
+  ni `SwitchToThisWindow` desde la propia Pandora. Sí lo deja a un proceso recién abierto: Pandora se abre a sí misma con
+  `--al-frente <ventana>`, esa copia (sin ventana y sin pasar por la instancia única) hace el cambio como Alt+Tab y termina.
+  Se usa igual para poner el juego al frente. El orden es: truco de Electron en el hilo de la ventana → Alt+Tab → ayudante.
+- **Diferencias con Electron en el lanzador:** el juego no se mete en un *job object* (en Electron, cerrar Pandora cerraba el juego);
+  cuando un emulador se relanza y Pandora sigue a su hijo, ahora nota cuando ese hijo termina (Electron no lo notaba y la partida
+  quedaba abierta hasta cerrarla a mano); no hay vigía de PowerShell de respaldo (era para cuando koffi no cargaba; si falta XInput
+  se anota en el registro); un `$` en la ruta de una ROM no se interpreta como en `String.replace` de JavaScript.
+
 ## Límites conocidos
 
-- `/api/launch`, `/api/close` y `/api/status` aún no hacen nada (etapa 5).
 - `/api/recomendados` y `recs` de `/api/library` salen vacíos (etapa 6); el comparador ignora `recs`.
 - Buscar, quitar o reintentar logos de desarrolladoras (`/api/devlogo`, `?retry=1`) llega en la etapa 6; ya se muestran los que existen.
 - El actualizador es de la etapa 7.
 
 ## Estado
 
-Etapa 4 de 7: biblioteca y API. Con la biblioteca real (5,800 juegos, 43 plataformas) las respuestas de Rust son idénticas a las
-de Node (2,448 pruebas del comparador). Falta el lanzador y el control (etapa 5), recomendados y logos (6) y el actualizador (7).
+Etapa 5 de 7: juegos y control. Con la biblioteca real (5,800 juegos, 43 plataformas) las respuestas de Rust son idénticas a las
+de Node (2,448 pruebas del comparador) y también las 7,103 líneas de comandos (juegos y aplicaciones adicionales). Probado en Atlas
+desde la interfaz: RetroArch, Dolphin, eden (Switch), un `.lnk` y un `.exe` abren, quedan al frente, Pandora se minimiza, se cierran
+con el botón o solos, y Pandora vuelve al frente. **Sin probar:** la combinación del control (no había control conectado) y un acceso
+de Steam que regresa enseguida. Faltan recomendados y logos (6) y el actualizador (7).
 El plan completo está en las notas del proyecto, fuera del repositorio.
