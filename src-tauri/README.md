@@ -25,6 +25,8 @@ Variables de entorno:
 | `PANDORA_DEPURAR=<puerto>` | Abre el puerto de diagnóstico de WebView2 (DevTools/CDP) para pruebas y capturas |
 | `PANDORA_SIN_VENTANA=1` | Solo el servidor, sin ventana (para el comparador y las pruebas) |
 | `PANDORA_RAMA=<rama>` | Rama de GitHub que sigue el actualizador (por defecto `main`; para probar con `rust`) |
+| `PANDORA_PRERELEASE=1` | El programa se actualiza también desde un *pre-release* (solo pruebas) |
+| `PANDORA_RELEASE=<etiqueta>` | En Electron: la mudanza usa ese release en vez del último (solo pruebas) |
 | `PANDORA_AHORA=<ms>` | Fija «hoy» para los recomendados (solo para `pruebas/recs.js`) |
 
 ## Mapa del código
@@ -42,6 +44,7 @@ Variables de entorno:
 | `src/archivos.rs` | Archivos con `Range`, tipos y rutas seguras | `sendFile` |
 | `src/logos.rs` | Logos de desarrolladoras: los que ya hay, la búsqueda en segundo plano (Wikidata y Wikipedia, con `ureq`), `origen.json`, quitar (a `logos/papelera`) y buscar de nuevo | `lib/logos.js` |
 | `src/actualizar.rs` | Actualización desde GitHub: la pantalla archivo por archivo y el programa desde el release; instala al arrancar, vigila el programa nuevo y regresa al anterior si no arranca | `lib/actualizar.js` y parte de `main.js` |
+| `../lib/migrar.js` | (En Electron) baja el `pandora.exe` del release, cambia el programa y regresa a Electron si Rust no arranca | |
 | `src/recomendar.rs` | Las ocho filas de recomendados (Porque jugaste, Para ti, Acompañado, 3D, 2D, Joyas, Series, Cortas) con la misma aritmética que JavaScript | `lib/recomendar.js` |
 | `src/lanzador.rs` | Arma la línea de comandos como LaunchBox, abre el juego, lo sigue, lo cierra, anota la partida; vigía del control y de la ventana; `/api/launch`, `/api/close`, `/api/status` | `lib/launch.js` |
 | `src/ventanas.rs` | Windows: XInput, árbol de procesos (Toolhelp32), ventanas del juego, prioridad, poner al frente | `lib/win.js` |
@@ -74,12 +77,41 @@ Variables de entorno:
 - **Electron** no instala `src-tauri/` (excluido en `lib/actualizar.js`). Esa exclusión solo protege a las instalaciones que ya la
   tengan: tiene que llegar a `main` antes que el código de Rust.
 
+## Mudanza automática desde Electron (`lib/migrar.js`)
+
+Quien ya tiene la versión de Electron pasa a la de Rust sin descargar nada a mano:
+
+1. Su Electron baja de `main` el código nuevo como cualquier actualización (incluye `lib/migrar.js`) y se reinicia.
+2. Cuando ya no hay archivos que bajar, pregunta por el **último release** (`/releases/latest`; los *pre-release* no cuentan). Si
+   trae `pandora.exe`, revisa que la PC tenga WebView2 (si no, se queda en Electron y lo anota una vez), lo baja a
+   `datos/actualizacion/rust/` y lo verifica (sha256 de GitHub, tamaño, que sea un programa). Avisa que hay actualización como siempre:
+   la interfaz espera a que nadie toque el control y nunca reinicia durante un juego.
+3. Al reiniciar, Electron copia `public/` y `docs/GUIA.md` junto al programa, pasa la carpeta de LaunchBox a `datos/config.json` si
+   estaba en el `config.json` de la app, renombra su `Pandora.exe` a `Pandora.exe.anterior`, pone el de Rust y lo abre. Se queda
+   vigilando sin ventana: si Rust muestra la pantalla, Electron se cierra; si Rust no abre o se cierra antes, Electron se pone de vuelta,
+   se abre normal y no vuelve a intentar con esa versión (`rustFallido` en `estado.json`). Si Rust se cuelga, regresa solo a Electron
+   la siguiente vez que se abra.
+4. En el siguiente arranque de Rust (ya confirmado), los restos de Electron (`resources`, `locales`, DLL y `.pak`, unos 290 MB) van a
+   `datos/actualizacion/papelera/electron-<fecha>`, que el usuario puede borrar. `datos/` (favoritos, ajustes, historial) no se toca.
+
+Detalles que importan:
+- Mientras Electron vigila, Chromium sigue lanzando procesos auxiliares con la ruta de `Pandora.exe` (`--type=gpu-process`,
+  `--type=utility`…), que ahora es Rust. `main.rs` termina de inmediato con cualquier `--type=`; si no, contaban como intento fallido.
+- Abrir Pandora otra vez durante la prueba (doble clic) no cuenta como fallo mientras el primer proceso siga vivo
+  (`probando.pid` en `estado.json`).
+- El actualizador de Electron que ya está instalado (de antes de esto) también baja `src-tauri/` la primera vez; no estorba y se va
+  a la papelera con la mudanza.
+- Para probar: `PANDORA_RELEASE=v1.7.0` hace que Electron use ese release aunque sea *pre-release*, y `PANDORA_PRERELEASE=1` deja
+  que Rust se actualice desde uno.
+
 ## Publicar una versión
 
-1. Si cambió el programa (cualquier cosa en `src-tauri/src`), sube la versión en `src-tauri/Cargo.toml`. Si solo cambió `public/`,
-   no hace falta: se actualiza sola.
+1. Si cambió el programa (cualquier cosa en `src-tauri/src`), sube la versión en `src-tauri/Cargo.toml` y en `package.json`. Si solo
+   cambió `public/`, no hace falta: se actualiza sola.
 2. `cargo build --release` y `node src-tauri/empaquetar.js <carpeta>` (con todo en commit).
 3. Release `v<versión>` en GitHub con los dos archivos que deja el empaquetador: el zip y `pandora.exe` (con ese nombre).
+   Primero como *pre-release* (nadie lo recibe) para probarlo con `PANDORA_RELEASE`; al marcarlo como último release, las
+   instalaciones de Electron se mudan solas y las de Rust se actualizan.
 
 ## Probar contra Node (comparador)
 
@@ -138,10 +170,15 @@ Node se levanta dentro del script con el lanzador envuelto, así que tampoco abr
 
 ## Estado
 
-Etapa 6 de 7: recomendados, logos y pruebas (`cargo test`: 38 pruebas, incluida la del servidor con una biblioteca pequeña).
+Versión 1.7.0: las 7 etapas hechas y la mudanza automática desde Electron (`cargo test`: 44 pruebas; `npm test`: 20). La mudanza
+se probó con una copia de una instalación real de Electron: el actualizador viejo bajó el código nuevo, Electron cambió el programa y
+abrió Rust con la biblioteca y los ajustes del usuario, y al siguiente arranque los restos de Electron pasaron a la papelera. También
+los dos casos de falla (un programa que Windows no puede abrir y uno que se cierra solo): los dos regresan a Electron enseguida.
+**Sin probar:** la descarga desde un release real de GitHub (se probó con el archivo ya puesto) y una PC sin WebView2.
+Etapa 6: recomendados, logos y pruebas.
 Etapa 5: juegos y control. Con la biblioteca real (5,800 juegos, 43 plataformas) las respuestas de Rust son idénticas a las
 de Node (2,448 pruebas del comparador) y también las 7,103 líneas de comandos (juegos y aplicaciones adicionales). Probado en Atlas
 desde la interfaz: RetroArch, Dolphin, eden (Switch), un `.lnk` y un `.exe` abren, quedan al frente, Pandora se minimiza, se cierran
 con el botón o solos, y Pandora vuelve al frente. **Sin probar:** la combinación del control (no había control conectado) y un acceso
-de Steam que regresa enseguida. Los recomendados salen idénticos a Node en seis historiales (`recs.js`, 6/6) y los logos buscados coinciden (`logos.js`). Falta el actualizador (7).
+de Steam que regresa enseguida. Los recomendados salen idénticos a Node en seis historiales (`recs.js`, 6/6) y los logos buscados coinciden (`logos.js`).
 El plan completo está en las notas del proyecto, fuera del repositorio.
