@@ -38,6 +38,9 @@ impl Rutas {
     pub fn config_usuario(&self) -> PathBuf { self.datos.join("config.json") }
     pub fn registro(&self) -> PathBuf { self.datos.join("registro.txt") }
     pub fn marcas(&self) -> PathBuf { self.datos.join("marcas") }
+    pub fn favoritos(&self) -> PathBuf { self.datos.join("favoritos.json") }
+    pub fn estadisticas(&self) -> PathBuf { self.datos.join("estadisticas.json") }
+    pub fn cache_plataformas(&self) -> PathBuf { self.datos.join("cache-plataformas.json") }
 }
 
 pub fn leer_json(p: &Path) -> Option<Value> {

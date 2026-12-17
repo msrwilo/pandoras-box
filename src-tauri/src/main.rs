@@ -2,8 +2,15 @@
 // Hace lo que hacía main.js en Electron.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archivos;
+mod biblioteca;
 mod datos;
+mod logos;
+mod medios;
+mod meta;
+mod orden;
 mod servidor;
+mod xml;
 
 use serde_json::{json, Value};
 use tauri::webview::PageLoadEvent;
@@ -74,6 +81,8 @@ fn main() {
             let estado = servidor::Estado::nuevo(rutas.clone());
             let puerto = servidor::arrancar(estado)?;
             datos::registrar(&rutas, &format!("Pandora (Rust) lista en http://127.0.0.1:{puerto}"));
+            // Solo para pruebas: PANDORA_SIN_VENTANA=1 deja el servidor funcionando sin abrir la ventana.
+            if std::env::var_os("PANDORA_SIN_VENTANA").is_some() { return Ok(()); }
             let url = format!("http://127.0.0.1:{puerto}/").parse()?;
             let w = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .title("Pandora’s Box")
